@@ -13,7 +13,7 @@
   <header class="masthead">
     <div class="mast-inner">
       <a class="wordmark" href="./index.html" aria-label="落拍首页"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>落拍</strong><span class="brand-en" lang="en">DOWNBEAT<br>HANDS</span></a>
-      <nav aria-label="主导航"><a href="./index.html" aria-current="page">游戏台</a><a href="./visual.html">视觉台</a></nav>
+      <nav aria-label="主导航"><a href="./index.html" aria-current="page">游戏台</a><a href="./visual.html">视觉台</a><a href="./diagnostic.html">手势诊断</a></nav>
     </div>
   </header>
 
@@ -53,6 +53,7 @@
         <div class="cam-panel">
           <div class="cam-frame"><video id="camera" autoplay muted playsinline aria-label="本机摄像头预览"></video><span class="cam-guide" aria-hidden="true"><i></i><i></i></span></div>
           <p>将一只手放在中间框内。抬过上线，再向下越过下线。</p>
+          <p class="battle-rule"><a href="./diagnostic.html"><u>测试我的手势和击打时差</u> <span aria-hidden="true">↗</span></a></p>
         </div>
         <p id="cameraStatus" role="status"></p>
         <div class="timing-field"><div><label for="timing">延迟补偿</label><output id="offsetValue" for="timing">0 ms</output></div><input id="timing" title="若总是偏晚，向右调" type="range" min="-200" max="200" step="5" value="0"><div class="range-limits" aria-hidden="true"><span>−200 ms</span><span>+200 ms</span></div></div>

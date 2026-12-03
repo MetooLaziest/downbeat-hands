@@ -94,6 +94,72 @@ test('a brightness jump, interrupted stream or expired hold cancels the previous
   assert.deepEqual(expired.actions, ['lift', 'cancelLift']);
 });
 
+test('frame traces expose numeric summaries of rejected motion with distinct reasons', () => {
+  // Balanced positive and negative changes isolate movement rejection from camera exposure.
+  const base = new Uint8ClampedArray(width * height * 4).fill(100);
+  function compare(change, gap = 33) {
+    const traces = [];
+    const observed = new MotionDetector(width, height, sample => traces.push(sample));
+    const plain = new MotionDetector(width, height);
+    const image = base.slice();
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const offset = (y * width + x) * 4;
+        image.fill(100 + change(x, y), offset, offset + 3);
+      }
+    }
+    for (const [source, time] of [[base, 100], [image, 100 + gap]]) {
+      assert.deepEqual(observed.sample(source, time), plain.sample(source, time));
+    }
+    assert.deepEqual(traces[0], {
+      time: 100, inside: 0, outside: 0, y: null, spread: null, luma: 100, reason: 'first_frame', action: null
+    });
+    return traces[1];
+  }
+  const sparse = compare((x, y) => (x === 40 && y === 9 ? 36 : 0));
+  assert.deepEqual(sparse, {
+    time: 133, inside: 1 / (48 * 72), outside: 0, y: 9 / 71, spread: 0,
+    luma: 100 + 36 / (width * height), reason: 'sparse', action: null
+  });
+  const split = x => x >= width / 4 && x < width * 0.75;
+  for (const [expected, condition] of [['inside_motion', split], ['outside_motion', x => !split(x)]]) {
+    const trace = compare(x => condition(x) ? (x % 2 === 0 ? 40 : -40) : 0);
+    assert.equal(trace.reason, expected);
+    assert.equal(trace.inside, expected === 'inside_motion' ? 1 : 0);
+    assert.equal(trace.outside, expected === 'outside_motion' ? 1 : 0);
+    assert.equal(trace.y, expected === 'inside_motion' ? 0.5 : null);
+  }
+  const dispersed = compare((x, y) => split(x) && (y === 10 || y === 60) ? 40 : 0);
+  assert.equal(dispersed.reason, 'dispersed');
+  assert.equal(dispersed.y, 35 / 71);
+  assert.equal(dispersed.spread, 25 / 72);
+  assert.equal(compare(() => 45).reason, 'exposure');
+  assert.equal(compare(() => 45, 400).reason, 'frame_gap');
+  assert.equal(compare((x, y) => split(x) && y === 16 ? 40 : 0).reason, 'short_rise');
+});
+
+test('diagnostics preserve gesture decisions and explain every arming, strike and cancellation', () => {
+  function observe(points) {
+    const traces = [];
+    const observed = new MotionDetector(width, height, sample => traces.push(sample));
+    const plain = new MotionDetector(width, height);
+    points.forEach((position, index) => {
+      const pixels = frame(position, { frameNumber: index });
+      assert.deepEqual(observed.sample(pixels, index * 50), plain.sample(pixels, index * 50));
+    });
+    assert.equal(traces.length, points.length);
+    return traces;
+  }
+  const full = observe(raise.concat(slam));
+  const reasons = new Set(full.map(sample => sample.reason));
+  for (const reason of ['first_frame','below_lift','lift','above_strike','strike']) assert.ok(reasons.has(reason));
+  assert.deepEqual(full.filter(s => s.action).map(s => [s.action, s.reason]), [['lift','lift'],['strike','strike']]);
+  const slow = observe(raise.concat(Array.from({ length: 58 }, (_, n) => 0.22 + n * 0.01)));
+  assert.equal(slow.find(s => s.action === 'cancelLift').reason, 'slow_descent');
+  const held = observe(raise.concat(Array(85).fill(0.22)));
+  assert.equal(held.find(s => s.action === 'cancelLift').reason, 'hold_timeout');
+});
+
 function replaceGlobal(t, key, value) {
   const original = Object.getOwnPropertyDescriptor(globalThis, key);
   Object.defineProperty(globalThis, key, { value, configurable: true });
@@ -155,12 +221,13 @@ test('camera pipeline delivers gesture callbacks, retries decoding and cleans up
   };
   replaceGlobal(t, 'document', { createElement: () => ({ getContext: () => context }) });
   const video = { readyState: 2, currentTime: 0, play: async () => {} };
-  const actions = [];
+  const actions = [], samples = [], cancellations = [];
   const camera = createCamera({
     video,
     onLift: () => actions.push('lift'),
     onStrike: () => actions.push('strike'),
-    onCancelLift: () => actions.push('cancelLift'),
+    onSample: sample => samples.push(sample),
+    onCancelLift: reason => { actions.push('cancelLift'); cancellations.push(reason); },
     onDisconnect: message => { assert.match(message, /摄像头/); disconnected++; }
   });
   assert.equal(await camera.start(), true);
@@ -171,12 +238,32 @@ test('camera pipeline delivers gesture callbacks, retries decoding and cleans up
     video.currentTime += 0.033;
     callback(time);
   }
+  raise.forEach(point => pump(point));
+  assert.deepEqual(actions, ['lift']);
+  camera.resetGesture();
+  pump(0.22);
+  assert.equal(samples.at(-1).reason, 'sparse');
+  slam.forEach(point => pump(point));
+  assert.deepEqual(actions, ['lift']);
+  samples.length = 0;
+  actions.length = 0;
   raise.concat(slam, raise).forEach(point => pump(point));
   pump(0.22, 45);
   assert.deepEqual(actions, ['lift', 'strike', 'lift', 'cancelLift']);
+  assert.deepEqual(samples.filter(sample => sample.action).map(sample => sample.action), actions);
+  assert.equal(samples.at(-1).reason, 'exposure');
+  assert.equal(samples.at(-1).time, time);
+  const count = samples.length;
+  callback(time + 25);
   pump(null);
+  assert.equal(samples.length, count);
   pump(0.22, 45);
+  assert.equal(samples.length, count + 1);
   assert.equal(disconnected, 0);
+  raise.forEach(point => pump(point, 45));
+  assert.equal(actions.at(-1), 'lift');
+  for (let n = 0; n < 15; n++) pump(null);
+  assert.deepEqual(cancellations, [undefined, 'frame_gap']);
   for (let n = 0; n < 80 && callback; n++) pump(null);
   assert.equal(callback, null);
   assert.equal(stopped, 1);

@@ -1,9 +1,13 @@
 // All coordinates refer to the complete, uncropped video frame; y increases downwards.
 export const handLane = Object.freeze({ left: 0.25, right: 0.75, lift: 0.38, strike: 0.60 });
 
-/** Detect one lift/strike pair from timestamped RGBA frames. Timestamps are in ms. */
+/**
+ * Detect one lift/strike pair from timestamped RGBA frames. Timestamps are in ms.
+ * Optional onSample receives locally computed metrics, the decision reason and action.
+ * Its y/spread describe changed pixels even when they fail the gesture filters.
+ */
 export class MotionDetector {
-  constructor(width, height) {
+  constructor(width, height, onSample) {
     this.width = width;
     this.height = height;
     this.left = Math.floor(width * handLane.left);
@@ -11,6 +15,8 @@ export class MotionDetector {
     this.laneSize = (this.right - this.left) * height;
     this.previous = new Uint8Array(width * height);
     this.lastFrame = null;
+    this.onSample = onSample;
+    this.lumaTotal = 0;
     this.clearGesture();
   }
 
@@ -23,6 +29,15 @@ export class MotionDetector {
     const action = this.liftedAt === null ? null : 'cancelLift';
     this.clearGesture();
     return action;
+  }
+
+  emit(trace, reason, y, action) {
+    if (trace) {
+      trace.reason = reason;
+      trace.action = action;
+      this.onSample(trace);
+    }
+    return { y, action };
   }
 
   sample(rgba, time) {
@@ -50,24 +65,46 @@ export class MotionDetector {
         }
       }
     }
-    const gap = this.lastFrame === null ? Infinity : time - this.lastFrame;
+    const first = this.lastFrame === null;
+    const gap = first ? Infinity : time - this.lastFrame;
     this.lastFrame = time;
     const pixels = this.previous.length;
-    // A camera jump, autoexposure change, or interrupted stream invalidates the pair.
-    if (gap <= 0 || gap > 300 || Math.abs(brightnessDelta) > 14 * pixels ||
-        changed > this.laneSize * 0.38 || outside > (pixels - this.laneSize) * 0.38) {
-      return { y: null, action: this.cancelGesture() };
+    const center = changed ? changedY / changed : 0;
+    const variance = changed ? changedY2 / changed - center * center : 0;
+    let trace;
+    if (this.onSample) {
+      // Summing successive brightness deltas reuses the pixel pass above.
+      this.lumaTotal += brightnessDelta;
+      const hasCenter = !first && changed > 0;
+      trace = {
+        time,
+        y: hasCenter ? center / (this.height - 1) : null,
+        inside: first ? 0 : changed / this.laneSize,
+        outside: first ? 0 : outside / (pixels - this.laneSize),
+        spread: hasCenter ? Math.sqrt(Math.max(variance, 0)) / this.height : null,
+        luma: this.lumaTotal / pixels
+      };
     }
 
-    let action = null;
-    if (this.liftedAt !== null && time - this.liftedAt > 4000) action = this.cancelGesture();
-    if (changed < Math.max(6, this.laneSize * 0.004)) return { y: null, action };
+    // A camera jump, autoexposure change, or interrupted stream invalidates the pair.
+    let reason;
+    if (first) reason = 'first_frame';
+    else if (gap <= 0 || gap > 300) reason = 'frame_gap';
+    else if (Math.abs(brightnessDelta) > 14 * pixels) reason = 'exposure';
+    else if (changed > this.laneSize * 0.38) reason = 'inside_motion';
+    else if (outside > (pixels - this.laneSize) * 0.38) reason = 'outside_motion';
+    if (reason) return this.emit(trace, reason, null, this.cancelGesture());
 
-    const center = changedY / changed;
-    const variance = changedY2 / changed - center * center;
+    let action = null;
+    if (this.liftedAt !== null && time - this.liftedAt > 4000) {
+      action = this.cancelGesture();
+      reason = 'hold_timeout';
+    }
+    if (changed < Math.max(6, this.laneSize * 0.004)) return this.emit(trace, reason ?? 'sparse', null, action);
+
     // Widely separated changes (e.g. a cut or someone else entering) are ambiguous.
     if (variance > (this.height * 0.19) ** 2) {
-      return { y: null, action: this.cancelGesture() ?? action };
+      return this.emit(trace, reason ?? 'dispersed', null, this.cancelGesture() ?? action);
     }
     const y = center / (this.height - 1);
     this.path = this.path.filter(point => time - point.time <= 900);
@@ -76,15 +113,17 @@ export class MotionDetector {
         this.liftedAt = time;
         this.path = [];
         action = 'lift';
-      }
+        reason = 'lift';
+      } else reason ??= y <= handLane.lift ? 'short_rise' : 'below_lift';
     } else if (y >= handLane.strike) {
       const last = this.path.at(-1);
       const fastDescent = this.path.some(point => time - point.time <= 300 && y - point.y >= 0.16);
       action = last && y > last.y + 0.006 && fastDescent ? 'strike' : 'cancelLift';
+      reason = action === 'strike' ? 'strike' : 'slow_descent';
       this.clearGesture();
-    }
+    } else reason = 'above_strike';
     this.path.push({ y, time });
-    return { y, action };
+    return this.emit(trace, reason, y, action);
   }
 }
 
@@ -105,15 +144,17 @@ function cameraError(error) {
 /** start() resolves true when ready, false if stopped during setup, or rejects on failure. */
 export function createCamera({
   video, onLift, onStrike, onStatus = () => {}, onMotion = () => {},
-  onDisconnect = () => {}, onCancelLift = () => {}
+  onDisconnect = () => {}, onCancelLift = () => {}, onSample
 }) {
   let generation = 0;
   let stream = null;
   let frameId = null;
   let pending = null;
+  let activeDetector = null;
 
   function stop() {
     generation++;
+    activeDetector = null;
     if (frameId !== null) cancelAnimationFrame(frameId);
     frameId = null;
     pending = null;
@@ -160,7 +201,8 @@ export function createCamera({
       canvas.height = 72;
       const context = canvas.getContext('2d', { willReadFrequently: true });
       if (!context) throw new Error('当前浏览器无法读取摄像头画面，可切换输入方式。');
-      const detector = new MotionDetector(canvas.width, canvas.height);
+      const detector = new MotionDetector(canvas.width, canvas.height, onSample);
+      activeDetector = detector;
       let previousTime = -1;
       let previousSample = -Infinity;
       let lastReadable = performance.now();
@@ -191,7 +233,7 @@ export function createCamera({
         if (time - lastReadable > 300 && detector.liftedAt !== null) {
           detector.cancelGesture();
           onMotion(null);
-          onCancelLift();
+          onCancelLift('frame_gap');
         }
         if (generation === id) frameId = requestAnimationFrame(frame);
       }
@@ -208,6 +250,10 @@ export function createCamera({
   }
 
   return {
+    resetGesture() {
+      // Begin a fresh observation using the current camera frame as its baseline.
+      activeDetector?.clearGesture();
+    },
     start() {
       if (frameId !== null) return Promise.resolve(true);
       if (!pending) {

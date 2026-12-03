@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#eeede4">
+  <title>落拍 · 手势诊断</title>
+  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./diagnostic.css">
+  <script type="module" src="./diagnostic.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="mast-inner">
+      <a class="wordmark" href="./index.html" aria-label="落拍首页"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>落拍</strong><span class="brand-en" lang="en">DOWNBEAT<br>HANDS</span></a>
+      <nav aria-label="主导航"><a href="./index.html">游戏台</a><a href="./visual.html">视觉台</a><a href="./diagnostic.html" aria-current="page">手势诊断</a></nav>
+    </div>
+  </header>
+  <main class="shell">
+    <div class="page-heading"><h1>手势诊断<span class="headline-dot" aria-hidden="true">.</span></h1></div>
+    <div class="diag-layout">
+      <section class="trial-panel" aria-labelledby="diagPhase">
+        <div class="trial-instruction">
+          <div class="trial-phase"><h2 id="diagPhase">准备测试</h2><output id="diagCount" aria-label="当前计数" aria-live="off">—</output></div>
+          <p id="diagCue" aria-live="polite" aria-atomic="true">先静止 3 秒，按习惯抬手下砸 3 次，再跟随 4 声重鼓各砸一次。</p>
+        </div>
+        <div class="view-mat">
+          <div id="diagFrame" data-motion="off">
+            <video id="diagVideo" muted autoplay playsinline aria-label="本机摄像头镜像预览"></video>
+            <div class="lane" aria-hidden="true">
+              <span class="high-line"><b>抬手线</b></span><span class="low-line"><b>下砸线</b></span>
+            </div>
+            <span id="diagBurst" aria-hidden="true"></span>
+          </div>
+        </div>
+        <div class="trial-meter">
+          <div class="feedback-pair">
+            <div class="trial-reading"><span>动作识别</span><output id="diagActions" aria-live="off">等待抬手或下砸</output></div>
+            <div class="trial-reading"><span>鼓点判定</span><output id="diagJudgment" aria-live="polite">等待跟拍</output></div>
+          </div>
+          <label class="progress-row" for="diagProgress"><span>测试进度</span><progress id="diagProgress" max="1" value="0">0%</progress></label>
+        </div>
+        <div class="trial-transport">
+        <p class="privacy-note">画面只在本机处理。报告包含浏览器类型、分辨率、运动数值和击打时差。原始画面和声音不会被保存，报告由你自行下载或复制。</p>
+          <div class="diag-buttons">
+            <button type="button" id="diagStart" class="start-btn">连接摄像头</button>
+            <button type="button" id="diagBeginTrial" class="start-btn" hidden>站好，开始测试</button>
+            <button type="button" id="diagStop" class="stop-btn" disabled>停止</button>
+          </div>
+          <p id="diagStatus" role="status"></p>
+        </div>
+      </section>
+      <aside class="trial-controls" aria-labelledby="stepsTitle">
+        <h2 id="stepsTitle">测试流程</h2>
+        <ol class="trial-steps">
+          <li><b>静止 3 秒</b><span>让相机拍到背景，先保持不动。</span></li>
+          <li><b>自由挥动 3 次</b><span>按你习惯的幅度，举手再向下砸。</span></li>
+          <li><b>跟随 4 声重鼓</b><span>提前抬手，每声重鼓响起时各砸一次。</span></li>
+        </ol>
+        <p class="frame-help">在画面中间的虚线框内挥动。亮点显示检测到运动的高度，抬手线和下砸线可用来对照动作幅度。</p>
+      </aside>
+    </div>
+    <section id="diagReport" class="diag-report" aria-labelledby="reportHeading" hidden tabindex="-1">
+      <div class="report-heading"><h2 id="reportHeading">诊断结果</h2></div>
+      <div class="result-columns">
+        <div>
+          <div class="self-check">
+            <label for="diagSelf">回想自由挥动阶段，你实际做了几次？</label>
+            <div class="select-wrap"><select id="diagSelf"><option value="unknown" selected>不确定</option><option value="0">0 次</option><option value="1">1 次</option><option value="2">2 次</option><option value="3">3 次</option></select></div>
+          </div>
+          <dl id="diagRows" class="metric-list"></dl>
+        </div>
+        <div class="result-notes">
+          <h3>观察结果</h3><p id="diagFinding"></p>
+          <h3>下一步</h3><p id="diagNext"></p>
+        </div>
+      </div>
+      <div class="report-tools"><button type="button" id="diagCopy" class="start-btn">复制摘要</button><button type="button" id="diagDownload" class="stop-btn">下载 JSON</button><p id="copyStatus" role="status"></p></div>
+      <details class="report-text"><summary>查看可手动复制的摘要</summary><textarea id="diagText" aria-label="诊断摘要" rows="6" readonly></textarea></details>
+    </section>
+  </main>
+</body>
+</html>
