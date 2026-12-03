@@ -1,7 +1,7 @@
 import { createAudioTransport } from './audio.js';
 import { createJudge } from './engine.js';
-import { createCamera } from './motion.js?diagnostic=1';
-import { buildSummary } from './diagnostic-report.js';
+import { createCamera } from './motion.js?v=2';
+import { buildSummary } from './diagnostic-report.js?v=2';
 
 const $ = id => document.getElementById(id);
 const secondsPerBeat = 0.75;
@@ -62,11 +62,22 @@ function phaseAt(seconds) {
 function capture(s, trace) {
   if (s !== session || !s.timed) return;
   const seconds = s.audio.now();
+  const t = Math.max(0, Math.round(trace.time - s.begin));
+  const phase = phaseAt(seconds);
   s.report.samples.push({
-    t: Math.max(0, Math.round(trace.time - s.begin)), phase: phaseAt(seconds),
+    t, phase, baseline: trace.baseline, tracking: trace.tracking, trackedY: rounded(trace.trackedY),
     y: rounded(trace.y), inside: rounded(trace.inside, 4), outside: rounded(trace.outside, 4),
     spread: rounded(trace.spread), luma: rounded(trace.luma, 1), reason: trace.reason, action: trace.action
   });
+  if (phase !== 'beat') return;
+  // Score both detectors against the exact same audio timestamp, before painting feedback.
+  scoreAction(s.baselineJudge, s.report.baselineStrikes, trace.baseline?.action, seconds, t);
+  const strike = scoreAction(s.judge, s.report.strikes, trace.action, seconds, t);
+  if (strike) {
+    const timing = strike.deltaMs === 0 ? '正拍' : (strike.deltaMs < 0 ? '早 ' : '晚 ') + Math.abs(strike.deltaMs) + ' ms';
+    const label = strike.kind === 'perfect' ? '精准' : strike.kind === 'good' ? '命中' : '未命中';
+    put('diagJudgment', label + ' · ' + timing);
+  }
 }
 function previewMotion(y) {
   const frame = $('diagFrame');
@@ -78,33 +89,22 @@ function nearestTarget(seconds) {
   return times.reduce((index, time, i) =>
     Math.abs(time - seconds) < Math.abs(times[index] - seconds) ? i : index, 0);
 }
-function action(s, kind, reason) {
-  if (s !== session) return;
+function scoreAction(judge, strikes, kind, seconds, t) {
   if (kind === 'cancelLift') {
-    s.judge.cancelLift();
-    if (reason === 'frame_gap' && s.timed) {
-      s.report.interruptions.push({ t: Math.round(performance.now() - s.begin), phase: phaseAt(s.audio.now()), reason });
-    }
-    put('diagActions', '举手已取消');
+    judge.cancelLift();
     return;
   }
   if (kind === 'lift') {
-    put('diagActions', '已识别举手');
-    if (s.timed && phaseAt(s.audio.now()) === 'beat') s.judge.lift(s.audio.now());
+    judge.lift(seconds);
     return;
   }
-  put('diagActions', '已识别下砸');
-  if (!s.timed) return;
-  const seconds = s.audio.now();
-  if (phaseAt(seconds) !== 'beat') return;
+  if (kind !== 'strike') return;
   const targetIndex = nearestTarget(seconds);
   const deltaMs = Math.round((seconds - targetBeats[targetIndex] * secondsPerBeat) * 1000);
-  const hit = s.judge.strike(seconds);
-  s.report.strikes.push({ t: Math.round(performance.now() - s.begin), targetIndex, deltaMs,
-    kind: hit.kind, matchedIndex: hit.index ?? null });
-  const timing = deltaMs === 0 ? '正拍' : (deltaMs < 0 ? '早 ' : '晚 ') + Math.abs(deltaMs) + ' ms';
-  const label = hit.kind === 'perfect' ? '精准' : hit.kind === 'good' ? '命中' : '未命中';
-  put('diagJudgment', label + ' · ' + timing);
+  const hit = judge.strike(seconds);
+  const strike = { t, targetIndex, deltaMs, kind: hit.kind, matchedIndex: hit.index ?? null };
+  strikes.push(strike);
+  return strike;
 }
 function textSummary(report, summary) {
   return ['落拍 · 手势实测 v' + report.version, report.environment.platform + ' / ' + report.environment.browser,
@@ -137,7 +137,10 @@ function finish(s, outcome, error = '', errorCode = '') {
   s.report.outcome = outcome;
   if (error) s.report.error = error;
   if (errorCode) s.report.errorCode = errorCode;
-  if (s.timed) s.report.judgment = s.judge.snapshot();
+  if (s.timed) {
+    s.report.judgment = s.judge.snapshot();
+    s.report.baselineJudgment = s.baselineJudge.snapshot();
+  }
   s.camera.stop();
   s.audio.stop();
   result = s.report;
@@ -155,10 +158,10 @@ function finish(s, outcome, error = '', errorCode = '') {
 
 async function openCamera() {
   if (session) return;
-  const s = { audio: createAudioTransport(), judge: createJudge(drumTrack), timed: false, report: {
-    version: 1, protocol: 'single-hand-80bpm-v1', environment: environment(), camera: {},
+  const s = { audio: createAudioTransport(), judge: createJudge(drumTrack), baselineJudge: createJudge(drumTrack), timed: false, report: {
+    version: 2, protocol: 'single-hand-80bpm-v1', environment: environment(), camera: {},
     durationMs: 0, attempts: { free: 3, beat: 4 }, selfFreeCount: null,
-    samples: [], targetsMs: [], freeCueMs: [], strikes: [], interruptions: [], offsetMs: 0
+    samples: [], targetsMs: [], freeCueMs: [], strikes: [], baselineStrikes: [], interruptions: [], offsetMs: 0
   }};
   session = s;
   result = null;
@@ -172,9 +175,17 @@ async function openCamera() {
   put('diagCount', '');
   idleButtons(true);
   s.camera = createCamera({
-    video: $('diagVideo'),
-    onLift: () => action(s, 'lift'), onStrike: () => action(s, 'strike'),
-    onCancelLift: reason => action(s, 'cancelLift', reason), onMotion: previewMotion,
+    video: $('diagVideo'), compareBaseline: true, onMotion: previewMotion,
+    onLift: () => put('diagActions', '已识别举手'),
+    onStrike: () => put('diagActions', '已识别下砸'),
+    onCancelLift: reason => {
+      put('diagActions', '举手已取消');
+      if (reason === 'frame_gap' && s.timed) {
+        s.judge.cancelLift();
+        s.report.interruptions.push({ t: Math.round(performance.now() - s.begin), phase: phaseAt(s.audio.now()), reason });
+      }
+    },
+    onBaselineCancelLift: () => s.baselineJudge.cancelLift(),
     onStatus: text => { if (session === s) put('diagStatus', text); },
     onDisconnect: text => finish(s, 'disconnected', text), onSample: trace => capture(s, trace)
   });
@@ -212,6 +223,7 @@ function draw(s) {
     put('diagCue', '按平时的方式举高、下砸一次，然后等下一个数字。');
   } else {
     s.judge.advance(seconds);
+    s.baselineJudge.advance(seconds);
     put('diagPhase', '3 / 3 · 跟鼓点');
     const next = targetBeats.findIndex(target => beat < target + 0.30);
     if (next < 0) {

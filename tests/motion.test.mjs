@@ -112,14 +112,15 @@ test('frame traces expose numeric summaries of rejected motion with distinct rea
       assert.deepEqual(observed.sample(source, time), plain.sample(source, time));
     }
     assert.deepEqual(traces[0], {
-      time: 100, inside: 0, outside: 0, y: null, spread: null, luma: 100, reason: 'first_frame', action: null
+      time: 100, inside: 0, outside: 0, y: null, spread: null, luma: 100, trackedY: null, tracking: 'none',
+      reason: 'first_frame', action: null
     });
     return traces[1];
   }
   const sparse = compare((x, y) => (x === 40 && y === 9 ? 36 : 0));
   assert.deepEqual(sparse, {
     time: 133, inside: 1 / (48 * 72), outside: 0, y: 9 / 71, spread: 0,
-    luma: 100 + 36 / (width * height), reason: 'sparse', action: null
+    luma: 100 + 36 / (width * height), trackedY: null, tracking: 'none', reason: 'sparse', action: null
   });
   const split = x => x >= width / 4 && x < width * 0.75;
   for (const [expected, condition] of [['inside_motion', split], ['outside_motion', x => !split(x)]]) {
@@ -158,6 +159,103 @@ test('diagnostics preserve gesture decisions and explain every arming, strike an
   assert.equal(slow.find(s => s.action === 'cancelLift').reason, 'slow_descent');
   const held = observe(raise.concat(Array(85).fill(0.22)));
   assert.equal(held.find(s => s.action === 'cancelLift').reason, 'hold_timeout');
+});
+
+function recordFrames(images) {
+  const traces = [];
+  const detector = new MotionDetector(width, height, sample => traces.push(sample), true);
+  images.forEach((image, i) => detector.sample(image, i * 33));
+  return traces;
+}
+
+function paint(pixels, x, y, value) {
+  const offset = (y * width + x) * 4;
+  pixels.fill(value, offset, offset + 3);
+}
+
+function movingPerson(position, i) {
+  const pixels = frame(position, { frameNumber: i });
+  // Beside the striking hand, a face and the opposite shoulder sway in different directions.
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const sway = i % 2 ? 2 : -2;
+      const face = ((x - 68 - sway) / 5) ** 2 + ((y - 12) / 7) ** 2 < 1;
+      const shoulder = ((x - 27 + sway) / 5) ** 2 + ((y - 62) / 6) ** 2 < 1;
+      if (face || shoulder) paint(pixels, x, y, face ? 138 : 112);
+    }
+  }
+  return pixels;
+}
+
+test('tracks a central hand with a moving face and shoulder on the same frames that defeat v1', () => {
+  const positions = Array.from({ length: 3 }, () => [...raise, ...slam]).flat();
+  const traces = recordFrames(positions.map(movingPerson));
+  const strikes = traces.filter(t => t.action === 'strike').length;
+  assert.equal(strikes, 3);
+  assert.equal(traces.filter(t => t.baseline.action === 'strike').length, 0);
+  assert.ok(traces.some(t => t.tracking === 'local' && Math.abs(t.y - t.trackedY) > 0.1));
+});
+
+test('stationary hand with alternating remote movements cannot create a raise or strike', () => {
+  const images = Array.from({ length: 150 }, (_, i) => {
+    const pixels = movingPerson(0.77, i);
+    for (let y = 0; y < height; y++) for (let x = 38; x < 56; x++) {
+      const zone = Math.floor(i / 3) % 2 ? 21 : 49;
+      if ((x - 47) ** 2 + (y - zone) ** 2 < 16) paint(pixels, x, y, 190);
+    }
+    return pixels;
+  });
+  const traces = recordFrames(images);
+  assert.ok(traces.every(t => t.action === null));
+});
+
+function blurredHand(position, stripes) {
+  const pixels = frame(position);
+  if (stripes) {
+    for (const row of [6, 63]) for (let x = 24; x < 72; x++) {
+      paint(pixels, x, row, 190);
+      paint(pixels, x, row + 1, 190);
+    }
+  }
+  return pixels;
+}
+
+test('preserves an armed gesture across brief ambiguity and cancels sustained ambiguous motion', () => {
+  const lifted = raise.map(point => frame(point));
+  const brief = recordFrames([...lifted, blurredHand(0.22, true), frame(0.22), ...slam.map(y => frame(y))]);
+  assert.deepEqual(brief.filter(t => t.action).map(t => t.action), ['lift','strike']);
+  assert.deepEqual(brief.filter(t => t.baseline.action).map(t => t.baseline.action), ['lift','cancelLift']);
+  const interference = Array.from({ length: 15 }, (_, i) => blurredHand(0.22, i % 2 === 0));
+  const sustained = recordFrames([...lifted, ...interference, ...slam.map(y => frame(y))]);
+  assert.deepEqual(sustained.filter(t => t.action).map(t => t.action), ['lift','cancelLift']);
+  assert.equal(sustained.find(t => t.action === 'cancelLift').reason, 'dispersed');
+});
+
+test('holds through 528 ms of alternating dispersed grain and quiet frames, with a bounded expiry', () => {
+  function grain(i) {
+    const pixels = frame(0.22);
+    if (i % 4 < 2) {
+      for (let y = 2; y < height; y += 4) for (let x = 26; x < 72; x += 4) paint(pixels, x, y, 220);
+    }
+    return pixels;
+  }
+  function trial(length) {
+    return recordFrames([...raise.map(y => frame(y)), ...Array.from({ length }, (_, i) => grain(i)),
+      ...slam.map(y => frame(y))]);
+  }
+  const held = trial(16);
+  const holdReasons = new Set(held.slice(raise.length, raise.length + 16).map(t => t.reason));
+  assert.deepEqual(holdReasons, new Set(['dispersed','sparse']));
+  assert.deepEqual(held.filter(t => t.action).map(t => t.action), ['lift','strike']);
+  const lost = trial(40);
+  assert.deepEqual(lost.filter(t => t.action).map(t => t.action), ['lift','cancelLift']);
+});
+
+test('brief loss before the lift line preserves a continuous raising trajectory', () => {
+  const points = raise.slice(0, 6).map(y => frame(y));
+  const traces = recordFrames([...points, blurredHand(0.36, true), frame(0.36),
+    ...raise.slice(6).concat(slam).map(y => frame(y))]);
+  assert.deepEqual(traces.filter(t => t.action).map(t => t.action), ['lift','strike']);
 });
 
 function replaceGlobal(t, key, value) {
@@ -221,12 +319,14 @@ test('camera pipeline delivers gesture callbacks, retries decoding and cleans up
   };
   replaceGlobal(t, 'document', { createElement: () => ({ getContext: () => context }) });
   const video = { readyState: 2, currentTime: 0, play: async () => {} };
-  const actions = [], samples = [], cancellations = [];
+  const actions = [], samples = [], cancellations = [], baselineCancellations = [];
   const camera = createCamera({
     video,
     onLift: () => actions.push('lift'),
     onStrike: () => actions.push('strike'),
     onSample: sample => samples.push(sample),
+    compareBaseline: true,
+    onBaselineCancelLift: reason => baselineCancellations.push(reason),
     onCancelLift: reason => { actions.push('cancelLift'); cancellations.push(reason); },
     onDisconnect: message => { assert.match(message, /摄像头/); disconnected++; }
   });
@@ -245,6 +345,7 @@ test('camera pipeline delivers gesture callbacks, retries decoding and cleans up
   assert.equal(samples.at(-1).reason, 'sparse');
   slam.forEach(point => pump(point));
   assert.deepEqual(actions, ['lift']);
+  assert.ok(!samples.some(trace => trace.baseline.action === 'strike'));
   samples.length = 0;
   actions.length = 0;
   raise.concat(slam, raise).forEach(point => pump(point));
@@ -264,6 +365,7 @@ test('camera pipeline delivers gesture callbacks, retries decoding and cleans up
   assert.equal(actions.at(-1), 'lift');
   for (let n = 0; n < 15; n++) pump(null);
   assert.deepEqual(cancellations, [undefined, 'frame_gap']);
+  assert.deepEqual(baselineCancellations, ['frame_gap']);
   for (let n = 0; n < 80 && callback; n++) pump(null);
   assert.equal(callback, null);
   assert.equal(stopped, 1);

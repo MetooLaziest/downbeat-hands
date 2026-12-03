@@ -1,6 +1,6 @@
 import { createAudioTransport } from './audio.js';
 import { createJudge, HIT_WINDOW } from './engine.js';
-import { createCamera } from './motion.js';
+import { createCamera } from './motion.js?v=2';
 import { createSiege, gateNames, idleCity } from './siege.js';
 import { renderCity } from './city.js';
 import { catalog } from './catalog.js';

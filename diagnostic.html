@@ -7,7 +7,7 @@
   <title>落拍 · 手势诊断</title>
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./diagnostic.css">
-  <script type="module" src="./diagnostic.js"></script>
+  <script type="module" src="./diagnostic.js?v=2"></script>
 </head>
 <body>
   <header class="masthead">
@@ -17,7 +17,7 @@
     </div>
   </header>
   <main class="shell">
-    <div class="page-heading"><h1>手势诊断<span class="headline-dot" aria-hidden="true">.</span></h1></div>
+    <div class="page-heading"><h1>手势诊断<span class="headline-dot" aria-hidden="true">.</span></h1><span class="heading-caption">新版 / 旧版同场对照</span></div>
     <div class="diag-layout">
       <section class="trial-panel" aria-labelledby="diagPhase">
         <div class="trial-instruction">
@@ -35,7 +35,7 @@
         </div>
         <div class="trial-meter">
           <div class="feedback-pair">
-            <div class="trial-reading"><span>动作识别</span><output id="diagActions" aria-live="off">等待抬手或下砸</output></div>
+            <div class="trial-reading"><span>新版动作识别</span><output id="diagActions" aria-live="off">等待抬手或下砸</output></div>
             <div class="trial-reading"><span>鼓点判定</span><output id="diagJudgment" aria-live="polite">等待跟拍</output></div>
           </div>
           <label class="progress-row" for="diagProgress"><span>测试进度</span><progress id="diagProgress" max="1" value="0">0%</progress></label>
@@ -57,7 +57,7 @@
           <li><b>自由挥动 3 次</b><span>按你习惯的幅度，举手再向下砸。</span></li>
           <li><b>跟随 4 声重鼓</b><span>提前抬手，每声重鼓响起时各砸一次。</span></li>
         </ol>
-        <p class="frame-help">在画面中间的虚线框内挥动。亮点显示检测到运动的高度，抬手线和下砸线可用来对照动作幅度。</p>
+        <p class="frame-help">沿用上次的站位与动作幅度。亮点显示新版跟踪的运动高度。两版会同时判断这一轮动作，结束后可查看各自识别了几次下砸。</p>
       </aside>
     </div>
     <section id="diagReport" class="diag-report" aria-labelledby="reportHeading" hidden tabindex="-1">

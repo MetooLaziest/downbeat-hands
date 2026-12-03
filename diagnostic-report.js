@@ -28,7 +28,7 @@ function phaseStats(samples) {
     if (Object.hasOwn(qualityReasons, sample.reason)) {
       rejects[sample.reason] = (rejects[sample.reason] || 0) + 1;
       dropped++;
-    } else if (finite(sample.y) && sample.reason !== 'first_frame' && sample.reason !== 'sparse') {
+    } else if ((finite(sample.trackedY) || finite(sample.y)) && sample.reason !== 'first_frame' && sample.reason !== 'sparse') {
       moving++;
     }
     if (sample.action === 'lift') lifts++;
@@ -76,10 +76,56 @@ function median(values) {
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
+function actionCounts(stats, hits) {
+  const text = '举手 ' + stats.lifts + ' / 下砸 ' + stats.strikes;
+  return hits === undefined ? text : text + ' / 命中 ' + (hits ?? '未记录');
+}
+
+function difference(n) {
+  return n === 0 ? '相同' : (n > 0 ? '多 ' : '少 ') + Math.abs(n) + ' 次';
+}
+
+function comparisonRows(report, samples, stages, row) {
+  const labels = { free: '自由动作 · 新旧对照', beat: '跟拍 · 新旧对照', still: '静止触发 · 新旧对照' };
+  const old = {};
+  let paired = true;
+  function judgedHits(events, verdict) {
+    if (Number.isInteger(verdict?.hits) && verdict.hits >= 0) return verdict.hits;
+    return Array.isArray(events) ? events.filter(e => finite(e?.t) && isHit(e)).length : null;
+  }
+  const newHits = judgedHits(report.strikes, report.judgment);
+  const oldHits = judgedHits(report.baselineStrikes, report.baselineJudgment);
+  for (const [phase, label] of Object.entries(labels)) {
+    const stage = stages[phase];
+    const recorded = samples.filter(s => s.phase === phase && s.baseline && Object.hasOwn(s.baseline, 'action'));
+    old[phase] = phaseStats(recorded.map(s => ({ ...s.baseline, t: s.t })));
+    if (stage.samples < 3 || stage.span < 300 || recorded.length !== stage.samples) paired = false;
+    if (!stage.samples) {
+      row(label, '未采到本阶段画面');
+      continue;
+    }
+    const current = actionCounts(stage, phase === 'beat' ? newHits : undefined);
+    const previous = actionCounts(old[phase], phase === 'beat' ? oldHits : undefined);
+    const coverage = recorded.length < stage.samples ? '（仅 ' + recorded.length + '/' + stage.samples + ' 帧）' : '';
+    row(label, '新版 ' + current + ' · 旧版 ' + (recorded.length ? previous + coverage : '未记录'));
+  }
+  if (report.outcome !== 'completed') return '';
+  if (!paired || !report.targetsMs?.length || oldHits === null || newHits === null) return '本轮同帧对照数据不完整。';
+  const free = difference(stages.free.strikes - old.free.strikes);
+  const hits = difference(newHits - oldHits);
+  const still = stages.still;
+  const quiet = [still.lifts, still.strikes, old.still.lifts, old.still.strikes].every(n => n === 0) ?
+    '静止阶段两版均无动作触发。' :
+    '静止阶段新版触发 ' + still.lifts + ' 次举手、' + still.strikes + ' 次下砸，旧版 ' +
+      old.still.lifts + ' 次举手、' + old.still.strikes + ' 次下砸。';
+  return '本轮同帧对照中，新版与旧版相比，自由下砸计数' + free + '，跟拍命中' + hits + '。' + quiet;
+}
+
 export function buildSummary(report = {}) {
   const rows = [];
   const row = (label, value) => rows.push({ label, value });
-  const finish = (finding, next) => ({ rows, finding, next });
+  let comparison = '';
+  const finish = (finding, next) => ({ rows, finding: finding + (comparison ? ' ' + comparison : ''), next });
   const samples = (report.samples || []).filter(s => finite(s?.t)).slice().sort((a, b) => a.t - b.t);
   const targets = (report.targetsMs || []).filter(finite);
   const strikes = (report.strikes || []).filter(e => finite(e?.t));
@@ -88,7 +134,6 @@ export function buildSummary(report = {}) {
   const complete = report.outcome === 'completed';
   const status = outcomes[report.outcome] || '记录未完成';
   const duration = finite(report.durationMs) ? ' · ' + (report.durationMs / 1000).toFixed(1) + ' 秒' : '';
-  row('采集状态', status + duration);
   const { width, height } = report.camera || {};
   const device = [report.environment?.browser, width > 0 && height > 0 ? width + ' × ' + height : null].filter(Boolean);
   const times = [...new Set(samples.map(sample => sample.t))];
@@ -99,15 +144,20 @@ export function buildSummary(report = {}) {
     stages[phase] = phaseStats(samples.filter(sample => sample.phase === phase));
   }
   const { still, free, beat } = stages;
-  if (beat.samples || strikes.length) {
+  const compare = report.version >= 2;
+  if (!compare || !samples.length) row('采集状态', status + duration);
+  if (compare) comparison = comparisonRows(report, samples, stages, row);
+  if (compare && samples.length) row('采集状态', status + duration);
+  if (!compare && (beat.samples || strikes.length)) {
     const planned = complete && targets.length ? ' / ' + targets.length + ' 个目标' : ' 次';
     row('跟拍识别链', '举手 ' + beat.lifts + ' → 下砸 ' + strikes.length + ' → 窗内命中 ' + hits + planned);
   }
   if (free.samples) {
     const plan = finite(report.attempts?.free) ? ' · 计划提示 ' + report.attempts.free + ' 次' : '';
     const observed = Number.isInteger(report.selfFreeCount) && report.selfFreeCount >= 0 ?
-      ' · 本人确认做了 ' + report.selfFreeCount + ' 次' : ' · 实做次数待确认';
-    row('自由动作识别', '举手 ' + free.lifts + ' 次 · 下砸 ' + free.strikes + ' 次' + plan + observed);
+      '本人确认做了 ' + report.selfFreeCount + ' 次' : '实做次数待确认';
+    if (compare) row('自由动作实做次数', observed + plan);
+    else row('自由动作识别', '举手 ' + free.lifts + ' 次 · 下砸 ' + free.strikes + ' 次' + plan + ' · ' + observed);
   }
   const gaps = samples.filter(s => s.action === 'cancelLift' && s.reason === 'frame_gap');
   for (const gap of report.interruptions || []) {
@@ -139,7 +189,7 @@ export function buildSummary(report = {}) {
     });
     row('逐次下砸偏差', entries.join(' · '));
   }
-  if (still.samples) row('静止阶段触发', '举手 ' + still.lifts + ' 次 · 下砸 ' + still.strikes + ' 次');
+  if (!compare && still.samples) row('静止阶段触发', '举手 ' + still.lifts + ' 次 · 下砸 ' + still.strikes + ' 次');
   row('实测采样', fps === null ? '帧数不足' : fps.toFixed(1) + ' 帧/秒 · ' + times.length + ' 帧');
   if (device.length) row('设备', device.join(' · '));
   for (const [phase, label] of Object.entries(phases)) {
@@ -159,17 +209,40 @@ export function buildSummary(report = {}) {
   if (Object.values(stages).some(s => s.samples < 3 || s.span < 300) || !targets.length) {
     return finish('本轮阶段记录不足，无法判断动作识别和节拍偏差。', '确认相机预览在更新，听到提示后完成三个阶段，再查看结果。');
   }
+  if (!Array.isArray(report.strikes) || (compare && beat.strikes !== strikes.length)) {
+    return finish('跟拍逐击判定记录不完整，无法核对这轮下砸的早晚。', '完成另一轮测试，把新采到的逐击判定和识别数放在一起核对。');
+  }
 
   const deltas = timingPairs(timing, targets);
   const bias = deltas.length ? median(deltas) : null;
   row('相对拍点偏差', deltas.length ? '中位 ' + signed(bias) + ' · 可配对 ' + deltas.length +
     ' 拍 · 范围 ' + signed(Math.min(...deltas)) + ' 至 ' + signed(Math.max(...deltas)) : '没有可明确配对的下砸');
   if (deltas.length) row('偏差口径', '正值偏晚，负值偏早。窗外下砸只与附近唯一拍点比较。');
+  if (!strikes.length) {
+    // A recorded cancellation links a specific raise to a specific failure point.
+    // Filtered frames in a different phase do not establish why the strike was absent.
+    for (const phase of ['beat', 'free']) {
+      const stage = stages[phase];
+      const cause = Object.entries(stage.cancellations).sort((a, b) => b[1] - a[1])[0];
+      if (!cause || stage.strikes) continue;
+      const [reason, count] = cause;
+      const next = reason === 'dispersed' ? '下一轮举手后观察运动点，查看向下越线时是否仍出现“活动像素过于分散”的取消记录。' :
+        qualityReasons[reason]?.[1] || '从上方标线连贯地向下越过下砸线，查看举手之后能否连续出现下砸反馈。';
+      return finish(phases[phase] + '阶段记录到 ' + stage.lifts + ' 次举手，' + count +
+        ' 次举手因' + (cancelNames[reason] || '其他原因') + '取消。跟拍阶段没有下砸进入节拍判定。', next);
+    }
+    if (free.lifts || beat.lifts) return finish('跟拍阶段没有下砸进入节拍判定。自由动作检出 ' +
+      free.strikes + ' 次下砸，跟拍检出 ' + beat.lifts + ' 次举手。',
+      '从举手线下方向上越线，再连贯地向下越过下砸线，观察预览中的运动点。');
+    if (!free.strikes) return finish('自由动作和跟拍阶段都没有检出举手或完整下砸，尚无可用于判断早晚的动作。',
+      '在中央框内从胸前逐步举过上方标线，确认出现举手提示后再向下挥。');
+  }
   if (still.strikes || still.lifts) {
     return finish('静止阶段出现了动作触发。若当时手和身体保持静止，这些记录提示可能有误触。',
       '固定相机并移开背景中的活动物体，再测静止阶段，比较触发次数。');
   }
-  for (const [phase, s] of Object.entries(stages)) {
+  for (const phase of ['free', 'beat']) {
+    const s = stages[phase];
     if (s.dropped < 4 || s.dropped / s.samples < 0.15) continue;
     const [reason, count] = Object.entries(s.rejects).sort((a, b) => b[1] - a[1])[0];
     const [name, next] = qualityReasons[reason];
@@ -177,17 +250,6 @@ export function buildSummary(report = {}) {
   }
   if (fps < 12) return finish('本轮每秒只采到约 ' + Math.round(fps) + ' 帧，快速下砸可能落在两帧之间。',
     '关掉其他相机应用，让光线更充足，再比较实测帧率和下砸次数。');
-  if (!strikes.length && (free.lifts || beat.lifts)) {
-    if (free.cancellations.slow_descent || beat.cancellations.slow_descent) {
-      return finish('检出了举手。记录中有下行位移或速度不足而取消的动作，跟拍阶段没有下砸进入节拍判定。',
-        '固定举手位置，从上方标线连续向下越过下砸线，观察能否出现下砸反馈，再跟鼓点试一次。');
-    }
-    return finish('跟拍阶段没有下砸进入节拍判定。自由动作检出 ' + free.strikes + ' 次下砸，跟拍检出 ' + beat.lifts + ' 次举手。',
-      '从举手线下方向上越线，再连贯地向下越过下砸线，观察预览中的运动点。');
-  }
-  if (!free.strikes && !strikes.length) {
-    return finish('自由动作和跟拍阶段都没有检出完整下砸。', '在中央框内从胸前逐步举过上方标线，确认出现举手提示后再向下挥。');
-  }
   if (deltas.length < 3) return finish('自由动作阶段检出 ' + free.strikes + ' 次下砸，跟拍只有 ' +
     deltas.length + ' 个可配对拍点，暂难判断偏移。', '保持相机位置，随每次提示各下砸一次，再比较跟拍偏差。');
   const range = Math.max(...deltas) - Math.min(...deltas);

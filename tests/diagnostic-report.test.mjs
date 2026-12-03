@@ -131,3 +131,92 @@ test('one target supplies at most one offset and ambiguous repeated strokes do n
   const uneven = buildSummary(session([-120, 100, -115, 92]));
   assert.match(uneven.finding, /跨度.*单一补偿值/);
 });
+
+function dualSession() {
+  const report = session();
+  report.version = 2;
+  for (const frame of report.samples) frame.baseline = { action: null, reason: 'sparse' };
+  report.baselineStrikes = [];
+  return report;
+}
+
+test('compares free gestures, real beat verdicts and possible still triggers for the same frames', () => {
+  const report = dualSession();
+  const still = report.samples.find(s => s.phase === 'still');
+  still.action = 'lift';
+  const oldFree = report.samples.find(s => s.phase === 'free' && s.action === 'lift');
+  oldFree.baseline = { action: 'lift', reason: 'lift' };
+  const beat = report.samples.filter(s => s.phase === 'beat' && s.action);
+  for (const frame of beat.slice(0, 4)) frame.baseline = { action: frame.action, reason: frame.reason };
+  report.baselineStrikes = [{ ...report.strikes[0], kind: 'good' }, { ...report.strikes[1], kind: 'unarmed' }];
+  const result = buildSummary(report);
+  assert.deepEqual(result.rows.slice(0, 3).map(r => r.label), ['自由动作 · 新旧对照', '跟拍 · 新旧对照', '静止触发 · 新旧对照']);
+  assert.match(result.rows[0].value, /新版 举手 1 \/ 下砸 1 · 旧版 举手 1 \/ 下砸 0/);
+  assert.match(result.rows[1].value, /新版 举手 4 \/ 下砸 4 \/ 命中 4 · 旧版 举手 2 \/ 下砸 2 \/ 命中 1/);
+  assert.match(result.rows[2].value, /新版 举手 1 \/ 下砸 0 · 旧版 举手 0 \/ 下砸 0/);
+  assert.match(result.finding, /本轮同帧对照.*自由下砸计数多 1 次.*跟拍命中多 3 次.*静止阶段新版触发 1 次举手/);
+  assert.match(findRow(result, '自由动作实做次数'), /实做次数待确认/);
+});
+
+test('labels missing or partial reference evidence and distinguishes a captured zero from an unavailable count', () => {
+  const report = dualSession();
+  const frame = report.samples.find(s => s.phase === 'free');
+  delete frame.baseline;
+  delete report.baselineStrikes;
+  const result = buildSummary(report);
+  assert.match(findRow(result, '自由动作 · 新旧对照'), /旧版.*仅 24\/25 帧/);
+  assert.match(findRow(result, '跟拍 · 新旧对照'), /旧版 举手 0 \/ 下砸 0 \/ 命中 未记录/);
+  assert.match(result.finding, /同帧对照数据不完整/);
+  assert.doesNotMatch(result.finding, /新版与旧版相比/);
+  report.baselineJudgment = { hits: 0 };
+  assert.match(findRow(buildSummary(report), '跟拍 · 新旧对照'), /旧版 举手 0 \/ 下砸 0 \/ 命中 0/);
+  delete report.baselineJudgment;
+  report.baselineStrikes = [];
+  assert.match(findRow(buildSummary(report), '跟拍 · 新旧对照'), /旧版 举手 0 \/ 下砸 0 \/ 命中 0/);
+  for (const frame of report.samples) delete frame.baseline;
+  assert.match(findRow(buildSummary(report), '静止触发 · 新旧对照'), /旧版 未记录$/);
+});
+
+test('stopping before beat keeps the observed same-frame counts without predicting future misses', () => {
+  const report = dualSession();
+  report.outcome = 'stopped';
+  report.samples = report.samples.filter(s => s.phase !== 'beat');
+  report.strikes = [];
+  const result = buildSummary(report);
+  assert.match(findRow(result, '自由动作 · 新旧对照'), /下砸 1.*旧版.*下砸 0/);
+  assert.equal(findRow(result, '跟拍 · 新旧对照'), '未采到本阶段画面');
+  assert.match(result.finding, /手动停止/);
+  assert.doesNotMatch(result.finding, /新版与旧版相比/);
+});
+
+test('a saved judge tally survives missing event detail without implying the player never slammed', () => {
+  const report = dualSession();
+  delete report.strikes;
+  report.judgment = { hits: 4 };
+  const result = buildSummary(report);
+  assert.match(findRow(result, '跟拍 · 新旧对照'), /新版 举手 4 \/ 下砸 4 \/ 命中 4/);
+  assert.match(result.finding, /逐击判定记录不完整/);
+  assert.doesNotMatch(result.finding, /没有下砸进入/);
+});
+
+test('prioritizes the observed cancellation over 57 discarded still frames in the 40 fps v1 field report', () => {
+  const report = session([]);
+  report.samples = [];
+  for (let i = 0; i < 360; i++) {
+    report.samples.push({ t: i * 25, phase: i < 127 ? 'still' : i < 247 ? 'free' : 'beat',
+      reason: i < 57 ? 'dispersed' : 'sparse', action: null });
+  }
+  report.samples[164].action = 'lift';
+  Object.assign(report.samples[173], { reason: 'dispersed', action: 'cancelLift' });
+  const result = buildSummary(report);
+  assert.match(findRow(result, '实测采样'), /40\.0 帧\/秒/);
+  assert.match(findRow(result, '静止画面'), /127 帧.*干扰或间断 57 帧/);
+  assert.match(result.finding, /自由动作阶段记录到 1 次举手，1 次举手因活动像素过于分散取消/);
+  assert.doesNotMatch(result.finding, /静止阶段|新版|旧版/);
+  assert.match(findRow(result, '自由动作识别'), /实做次数待确认/);
+  // Tolerating a dispersed frame must not manufacture a cancellation.
+  report.samples[173].action = null;
+  assert.equal(findRow(buildSummary(report), '举手后取消'), '未记录到取消');
+  report.samples[164].action = null;
+  assert.match(buildSummary(report).finding, /自由动作和跟拍阶段都没有检出举手或完整下砸/);
+});

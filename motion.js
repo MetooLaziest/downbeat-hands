@@ -1,53 +1,160 @@
+import { MotionRegions } from './motion-region.js';
+
 // All coordinates refer to the complete, uncropped video frame; y increases downwards.
 export const handLane = Object.freeze({ left: 0.25, right: 0.75, lift: 0.38, strike: 0.60 });
 
-/**
- * Detect one lift/strike pair from timestamped RGBA frames. Timestamps are in ms.
- * Optional onSample receives locally computed metrics, the decision reason and action.
- * Its y/spread describe changed pixels even when they fail the gesture filters.
- */
+// A motion trail must cross an intermediate position before it can arm or strike.
+// This prevents two alternating, spatially separated light patches from forming a swing.
+function travelled(path, y, time, duration, direction, required, intermediate) {
+  let farthest = 0;
+  for (const point of path) {
+    if (time - point.time > duration) continue;
+    const distance = direction * (point.y - y);
+    if (!intermediate && distance >= required) return true;
+    if (farthest >= required && distance >= 0.025 && distance <= farthest - 0.025) return true;
+    farthest = Math.max(farthest, distance);
+  }
+  return false;
+}
+
+class GestureState {
+  constructor(intermediate) {
+    this.intermediate = intermediate;
+    this.clear();
+  }
+
+  clear() {
+    this.liftedAt = null;
+    this.path = [];
+  }
+
+  cancel() {
+    const action = this.liftedAt === null ? null : 'cancelLift';
+    this.clear();
+    return action;
+  }
+
+  expired(time) {
+    return this.liftedAt !== null && time - this.liftedAt > 4000;
+  }
+
+  observe(y, time) {
+    this.path = this.path.filter(point => time - point.time <= 900);
+    let action = null, reason;
+    if (this.liftedAt === null) {
+      if (y <= handLane.lift && travelled(this.path, y, time, 900, 1, 0.17, this.intermediate)) {
+        this.liftedAt = time;
+        this.path = [];
+        action = reason = 'lift';
+      } else reason = y <= handLane.lift ? 'short_rise' : 'below_lift';
+    } else if (y >= handLane.strike) {
+      const last = this.path.at(-1);
+      const fast = travelled(this.path, y, time, 300, -1, 0.16, this.intermediate);
+      action = last && y > last.y + 0.006 && fast ? 'strike' : 'cancelLift';
+      reason = action === 'strike' ? 'strike' : 'slow_descent';
+      this.clear();
+    } else reason = 'above_strike';
+    this.path.push({ y, time });
+    return { reason, action };
+  }
+}
+
+function continuous(anchor, x, y) {
+  return Math.abs(x - anchor.x) <= 0.15 && Math.abs(y - anchor.y) <= 0.24;
+}
+
+/** y is the raw motion centroid; trackedY is the position accepted by the current tracker. */
 export class MotionDetector {
-  constructor(width, height, onSample) {
+  constructor(width, height, onSample, compareBaseline = false) {
     this.width = width;
     this.height = height;
     this.left = Math.floor(width * handLane.left);
     this.right = Math.ceil(width * handLane.right);
     this.laneSize = (this.right - this.left) * height;
     this.previous = new Uint8Array(width * height);
+    this.regions = new MotionRegions(width, height);
     this.lastFrame = null;
     this.onSample = onSample;
     this.lumaTotal = 0;
-    this.clearGesture();
+    this.current = new GestureState(true);
+    this.baseline = compareBaseline ? new GestureState(false) : null;
+    this.anchor = null;
+    this.resetUncertainty();
+  }
+
+  resetUncertainty() {
+    this.uncertainSince = null;
+    this.clusterSince = null;
   }
 
   clearGesture() {
-    this.liftedAt = null;
-    this.path = [];
+    this.current.clear();
+    this.baseline?.clear();
+    this.anchor = null;
+    this.resetUncertainty();
   }
 
-  cancelGesture() {
-    const action = this.liftedAt === null ? null : 'cancelLift';
-    this.clearGesture();
-    return action;
+  // V1 follows the original global centroid state machine, independently of V2.
+  baselineDecision(hardReset, sparse, dispersed, y, time) {
+    const state = this.baseline;
+    if (hardReset) return { reason: hardReset, action: state.cancel() };
+    const timedOut = state.expired(time);
+    const timeoutAction = timedOut ? state.cancel() : null;
+    if (sparse) return { reason: timedOut ? 'hold_timeout' : 'sparse', action: timeoutAction };
+    if (dispersed) return { reason: timedOut ? 'hold_timeout' : 'dispersed', action: state.cancel() ?? timeoutAction };
+    const result = state.observe(y, time);
+    return timedOut && !result.action ? { reason: 'hold_timeout', action: timeoutAction } : result;
   }
 
-  emit(trace, reason, y, action) {
-    if (trace) {
-      trace.reason = reason;
-      trace.action = action;
-      this.onSample(trace);
+  track(hardReset, sparse, dispersed, x, y, time, minimum) {
+    const state = this.current;
+    if (hardReset || state.expired(time)) {
+      this.anchor = null;
+      this.resetUncertainty();
+      return { reason: hardReset || 'hold_timeout', action: state.cancel(), y: null, tracking: 'none' };
     }
-    return { y, action };
+    if (this.anchor && state.liftedAt === null && time - this.anchor.time > 900) {
+      this.anchor = null;
+      state.clear();
+    }
+    let point = null, tracking = 'none';
+    if (!sparse) {
+      if (!dispersed && (!this.anchor || continuous(this.anchor, x, y))) {
+        point = { x, y };
+        tracking = 'global';
+      } else {
+        point = this.regions.find(this.anchor, minimum, continuous);
+        if (point) tracking = 'local';
+        else {
+          this.uncertainSince ??= time;
+          if (this.regions.hasCluster) this.clusterSince ??= time;
+          else this.clusterSince = null;
+        }
+      }
+    }
+    if (!point) {
+      let action = null;
+      const waiting = this.uncertainSince !== null;
+      // A held hand stops changing pixels. Alternating fine grain and quiet frames
+      // retain a bounded hold. Sustained, coherent ambiguity ends it sooner.
+      const grace = state.liftedAt !== null ? 900 : 200;
+      const competing = this.clusterSince !== null && time - this.clusterSince >= 200;
+      if (waiting && (time - this.uncertainSince >= grace || competing)) {
+        action = state.cancel();
+        this.anchor = null;
+        this.resetUncertainty();
+      }
+      return { reason: sparse && !action ? 'sparse' : 'dispersed', action, y: null, tracking };
+    }
+    this.anchor = { ...point, time };
+    this.resetUncertainty();
+    return { ...state.observe(point.y, time), y: point.y, tracking };
   }
 
   sample(rgba, time) {
-    // Count changed pixels and measure their vertical centroid inside the marked lane.
-    let changed = 0;
-    let changedY = 0;
-    let changedY2 = 0;
-    let outside = 0;
-    let brightnessDelta = 0;
-    let index = 0;
+    let changed = 0, changedX = 0, changedY = 0, changedY2 = 0;
+    let outside = 0, brightnessDelta = 0, index = 0;
+    this.regions.clear();
     for (let y = 0; y < this.height; y++) {
       for (let x = 0; x < this.width; x++, index++) {
         const offset = index * 4;
@@ -56,12 +163,13 @@ export class MotionDetector {
         this.previous[index] = luma;
         brightnessDelta += delta;
         if (Math.abs(delta) < 22) continue;
-        if (x < this.left || x >= this.right) {
-          outside++;
-        } else {
+        if (x < this.left || x >= this.right) outside++;
+        else {
           changed++;
+          changedX += x;
           changedY += y;
           changedY2 += y * y;
+          this.regions.add(x, y);
         }
       }
     }
@@ -71,59 +179,33 @@ export class MotionDetector {
     const pixels = this.previous.length;
     const center = changed ? changedY / changed : 0;
     const variance = changed ? changedY2 / changed - center * center : 0;
-    let trace;
+    const x = changed ? changedX / changed / (this.width - 1) : null;
+    const y = changed ? center / (this.height - 1) : null;
+    const minimum = Math.max(6, this.laneSize * 0.004);
+    const sparse = changed < minimum;
+    const dispersed = variance > (this.height * 0.19) ** 2;
+    let hardReset = null;
+    if (first) hardReset = 'first_frame';
+    else if (gap <= 0 || gap > 300) hardReset = 'frame_gap';
+    else if (Math.abs(brightnessDelta) > 14 * pixels) hardReset = 'exposure';
+    else if (changed > this.laneSize * 0.38) hardReset = 'inside_motion';
+    else if (outside > (pixels - this.laneSize) * 0.38) hardReset = 'outside_motion';
+
+    const result = this.track(hardReset, sparse, dispersed, x, y, time, minimum);
+    const baseline = this.baseline ? this.baselineDecision(hardReset, sparse, dispersed, y, time) : null;
     if (this.onSample) {
-      // Summing successive brightness deltas reuses the pixel pass above.
       this.lumaTotal += brightnessDelta;
-      const hasCenter = !first && changed > 0;
-      trace = {
-        time,
-        y: hasCenter ? center / (this.height - 1) : null,
-        inside: first ? 0 : changed / this.laneSize,
-        outside: first ? 0 : outside / (pixels - this.laneSize),
-        spread: hasCenter ? Math.sqrt(Math.max(variance, 0)) / this.height : null,
-        luma: this.lumaTotal / pixels
+      const trace = {
+        time, y: first ? null : y,
+        inside: first ? 0 : changed / this.laneSize, outside: first ? 0 : outside / (pixels - this.laneSize),
+        spread: !first && changed ? Math.sqrt(Math.max(variance, 0)) / this.height : null,
+        luma: this.lumaTotal / pixels, trackedY: result.y, tracking: result.tracking,
+        action: result.action, reason: result.reason
       };
+      if (baseline) trace.baseline = baseline;
+      this.onSample(trace);
     }
-
-    // A camera jump, autoexposure change, or interrupted stream invalidates the pair.
-    let reason;
-    if (first) reason = 'first_frame';
-    else if (gap <= 0 || gap > 300) reason = 'frame_gap';
-    else if (Math.abs(brightnessDelta) > 14 * pixels) reason = 'exposure';
-    else if (changed > this.laneSize * 0.38) reason = 'inside_motion';
-    else if (outside > (pixels - this.laneSize) * 0.38) reason = 'outside_motion';
-    if (reason) return this.emit(trace, reason, null, this.cancelGesture());
-
-    let action = null;
-    if (this.liftedAt !== null && time - this.liftedAt > 4000) {
-      action = this.cancelGesture();
-      reason = 'hold_timeout';
-    }
-    if (changed < Math.max(6, this.laneSize * 0.004)) return this.emit(trace, reason ?? 'sparse', null, action);
-
-    // Widely separated changes (e.g. a cut or someone else entering) are ambiguous.
-    if (variance > (this.height * 0.19) ** 2) {
-      return this.emit(trace, reason ?? 'dispersed', null, this.cancelGesture() ?? action);
-    }
-    const y = center / (this.height - 1);
-    this.path = this.path.filter(point => time - point.time <= 900);
-    if (this.liftedAt === null) {
-      if (y <= handLane.lift && this.path.some(point => point.y - y >= 0.17)) {
-        this.liftedAt = time;
-        this.path = [];
-        action = 'lift';
-        reason = 'lift';
-      } else reason ??= y <= handLane.lift ? 'short_rise' : 'below_lift';
-    } else if (y >= handLane.strike) {
-      const last = this.path.at(-1);
-      const fastDescent = this.path.some(point => time - point.time <= 300 && y - point.y >= 0.16);
-      action = last && y > last.y + 0.006 && fastDescent ? 'strike' : 'cancelLift';
-      reason = action === 'strike' ? 'strike' : 'slow_descent';
-      this.clearGesture();
-    } else reason = 'above_strike';
-    this.path.push({ y, time });
-    return this.emit(trace, reason, y, action);
+    return { y: result.y, action: result.action };
   }
 }
 
@@ -144,7 +226,7 @@ function cameraError(error) {
 /** start() resolves true when ready, false if stopped during setup, or rejects on failure. */
 export function createCamera({
   video, onLift, onStrike, onStatus = () => {}, onMotion = () => {},
-  onDisconnect = () => {}, onCancelLift = () => {}, onSample
+  onDisconnect = () => {}, onCancelLift = () => {}, onSample, compareBaseline = false, onBaselineCancelLift = () => {}
 }) {
   let generation = 0;
   let stream = null;
@@ -201,7 +283,7 @@ export function createCamera({
       canvas.height = 72;
       const context = canvas.getContext('2d', { willReadFrequently: true });
       if (!context) throw new Error('当前浏览器无法读取摄像头画面，可切换输入方式。');
-      const detector = new MotionDetector(canvas.width, canvas.height, onSample);
+      const detector = new MotionDetector(canvas.width, canvas.height, onSample, compareBaseline);
       activeDetector = detector;
       let previousTime = -1;
       let previousSample = -Infinity;
@@ -230,10 +312,13 @@ export function createCamera({
           disconnect('摄像头画面已中断，请重新开启或切换输入方式。');
           return;
         }
-        if (time - lastReadable > 300 && detector.liftedAt !== null) {
-          detector.cancelGesture();
+        if (time - lastReadable > 300 && (detector.current.liftedAt !== null || detector.baseline?.liftedAt != null)) {
+          const wasLifted = detector.current.liftedAt !== null;
+          const baselineLifted = detector.baseline?.liftedAt != null;
+          detector.clearGesture();
           onMotion(null);
-          onCancelLift('frame_gap');
+          if (wasLifted) onCancelLift('frame_gap');
+          if (baselineLifted) onBaselineCancelLift('frame_gap');
         }
         if (generation === id) frameId = requestAnimationFrame(frame);
       }
