@@ -1,6 +1,7 @@
 import { createAudioTransport } from './audio.js';
 import { createJudge, HIT_WINDOW } from './engine.js';
-import { createCamera } from './motion.js?v=2';
+import { createCamera } from './motion.js?v=3';
+import { createGestureCoach } from './gesture-coach.js';
 import { createSiege, gateNames, idleCity } from './siege.js';
 import { renderCity } from './city.js';
 import { catalog } from './catalog.js';
@@ -15,6 +16,7 @@ const tracks = new Map();
 let current = null;
 let held = null;
 let frame = 0;
+let lastGestureRange = null;
 
 function put(id, value) {
   const node = byId(id);
@@ -43,6 +45,7 @@ function release(run) {
   cancelAnimationFrame(frame);
   run.audio.stop();
   run.camera?.stop();
+  document.body.dataset.cameraPhase = 'idle';
   if (run.camera) updateMode();
   enableControls(false);
 }
@@ -87,6 +90,7 @@ function advance(run, audible) {
   if (misses) {
     run.siege.resolve(run.judge.snapshot().nextIndex, audible);
     put('judgment', '漏防');
+    run.coach?.missedBeat();
   }
   return inputTime;
 }
@@ -106,9 +110,14 @@ function strike(run) {
   if (result.kind === 'perfect' || result.kind === 'good') {
     const quality = result.kind === 'perfect' ? '精准' : '命中';
     const offset = result.deltaMs;
-    put('judgment', quality + (offset ? ' · ' + (offset > 0 ? '晚 ' : '早 ') + Math.abs(offset) + ' ms' : ' · 正拍'));
+    const verdict = quality + (offset ? ' · ' + (offset > 0 ? '晚 ' : '早 ') + Math.abs(offset) + ' ms' : ' · 正拍');
+    put('judgment', verdict);
+    run.coach?.strikeVerdict(verdict);
   } else if (result.kind !== 'unarmed') {
     put('judgment', '未合拍');
+    run.coach?.strikeVerdict('未合拍');
+  } else if (run.coach) {
+    run.coach.strikeVerdict('未命中目标拍');
   }
   hud(stats);
 }
@@ -142,6 +151,38 @@ function draw(run) {
   else frame = requestAnimationFrame(() => draw(run));
 }
 
+function revealPanels(first, last = first) {
+  if (first.getBoundingClientRect().top < 0 || last.getBoundingClientRect().bottom > window.innerHeight) {
+    first.scrollIntoView({ block: 'start' });
+  }
+}
+
+async function beginBattle(run) {
+  if (!run || current !== run || run.starting || run.ready) return;
+  run.starting = true;
+  try {
+    if (!await run.audio.start(run.track) || current !== run) return;
+    if (run.camera) {
+      run.camera.resetGesture();
+      run.coach.battle();
+      document.body.dataset.cameraPhase = 'battle';
+    }
+    run.ready = true;
+    stage.focus({ preventScroll: true });
+    revealPanels(stage, run.camera ? byId('gestureHUD') : stage);
+    draw(run);
+  } catch (error) {
+    end(run, error.message || '音乐启动失败，请重试。');
+  }
+}
+
+function practice(run, savedRange) {
+  document.body.dataset.cameraPhase = 'practice';
+  run.coach.practice(savedRange);
+  put('cue', '城门待命 · 自由试挥');
+  put('cameraStatus', '摄像头已开启，画面在本机处理。');
+}
+
 async function start() {
   const track = tracks.get(trackMenu.value);
   if (current) return;
@@ -155,33 +196,38 @@ async function start() {
   resetView();
   enableControls(true);
   try {
-    // Unlock audio during the click, before requesting asynchronous camera permission.
-    const prepared = run.audio.prepare();
     if (mode.value === 'camera') {
+      document.body.dataset.cameraPhase = 'connecting';
+      run.coach = createGestureCoach(range => {
+        lastGestureRange = range;
+        run.camera.setGestureRange(range);
+      });
       run.camera = createCamera({
         video: byId('camera'),
-        onLift: () => lift(run),
-        onStrike: () => strike(run),
-        onCancelLift: () => run.judge.cancelLift(),
+        onSample: trace => {
+          if (current !== run || document.body.dataset.cameraPhase === 'connecting') return;
+          if (!run.coach.sample(trace) || !run.ready) return;
+          if (trace.action === 'lift') lift(run);
+          if (trace.action === 'strike') strike(run);
+          if (trace.action === 'cancelLift') run.judge.cancelLift();
+        },
+        onCancelLift: reason => {
+          // A stalled video has no frame to carry its cancellation in onSample.
+          if (reason !== 'frame_gap' || current !== run) return;
+          run.judge.cancelLift();
+          if (run.ready || lastGestureRange) run.coach.cancelled(reason, performance.now());
+        },
         onStatus: value => { if (current === run) put('cameraStatus', value); },
-        onDisconnect: value => end(run, value),
-        onMotion: y => {
-          const preview = byId('camera').closest('.cam-frame');
-          if (!preview) return;
-          preview.dataset.motion = y == null ? 'off' : 'on';
-          if (y != null) preview.style.setProperty('--hand-y', y * 100 + '%');
-        }
+        onDisconnect: value => end(run, value)
       });
       put('cue', '正在连接摄像头');
-      const [soundReady, cameraReady] = await Promise.all([prepared, run.camera.start()]);
-      if (!soundReady || !cameraReady || current !== run) return;
-    } else if (!await prepared || current !== run) return;
-    if (!await run.audio.start(track) || current !== run) return;
-    run.ready = true;
-    stage.focus({ preventScroll: true });
-    const bounds = stage.getBoundingClientRect();
-    if (bounds.top < 0 || bounds.bottom > window.innerHeight) stage.scrollIntoView({ block: 'start' });
-    draw(run);
+      if (!await run.camera.start() || current !== run) return;
+      practice(run, lastGestureRange);
+      byId('beginBattle').focus({ preventScroll: true });
+      revealPanels(byId('gestureHUD'), byId('practicePanel'));
+    } else {
+      await beginBattle(run);
+    }
   } catch (error) {
     if (current === run) end(run, error.message || '启动失败，请重试。');
   }
@@ -225,7 +271,7 @@ window.addEventListener('keyup', event => {
     manualUp('space');
   }
 });
-window.addEventListener('blur', cancelInput);
+window.addEventListener('blur', () => { if (held !== null) cancelInput(); });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && current) end(current, '离开页面，本轮已结束。可以开始新一轮。');
 });
@@ -233,7 +279,8 @@ window.addEventListener('pagehide', () => { if (current) release(current); });
 
 function updateMode() {
   document.body.dataset.mode = mode.value;
-  put('cameraStatus', mode.value === 'camera' ? '开始时请求摄像头权限，画面仅在本机处理。' : '');
+  put('startLabel', mode.value === 'camera' ? '开启摄像头' : '开始演奏');
+  put('cameraStatus', mode.value === 'camera' ? '开启后可以先用自己的动作校准。' : '');
 }
 let selection = 0;
 async function updateTrack() {
@@ -262,6 +309,12 @@ async function updateTrack() {
 }
 
 byId('start').addEventListener('click', start);
+byId('beginBattle').addEventListener('click', () => {
+  if (document.body.dataset.cameraPhase === 'practice') beginBattle(current);
+});
+byId('retryGesture').addEventListener('click', () => {
+  if (current && !current.starting && document.body.dataset.cameraPhase === 'practice') practice(current, null);
+});
 byId('stop').addEventListener('click', () => { if (current) end(current, '本轮已结束，可重新出战。'); });
 mode.addEventListener('change', updateMode);
 trackMenu.addEventListener('change', updateTrack);

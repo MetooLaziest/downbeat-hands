@@ -110,9 +110,217 @@ input[type="range"]{width:100%;height:16px;margin:7px 0 0;accent-color:var(--red
 .wave-readout b{font-weight:650}
 #trackInfo{font-size:12px;line-height:1.65;color:var(--muted);margin-top:7px}
 #trackInfo:empty{display:none}
-.cam-frame[data-motion="on"]::after{content:"";position:absolute;top:var(--hand-y,50%);left:50%;width:7px;height:7px;transform:translate(-50%,-50%);border-radius:50%;background:#fff;border:2px solid #ee563b;box-shadow:0 0 0 1px #222}
-@media(max-width:650px){
-  body[data-running="true"][data-mode="camera"] .cam-frame{position:fixed;width:clamp(77px,20vw,104px);inset:auto 12px max(10px,env(safe-area-inset-bottom)) auto;z-index:5;border:1px solid #eee8d7;box-shadow:0 1px 8px #0006;pointer-events:none}
-}
 
 @media(max-width:650px){.settings{display:flex;flex-direction:column}.settings-heading{order:-2}.transport{order:-1;margin:0 0 16px}.timing-field{margin-bottom:0}}
+
+.gesture-hud, .practice-panel { display: none; }
+
+body[data-mode="camera"]:is([data-camera-phase="practice"], [data-camera-phase="battle"]) .gesture-hud {
+  display: grid;
+}
+
+body[data-mode="camera"][data-camera-phase="practice"] .practice-panel { display: flex; }
+body[data-mode="camera"][data-camera-phase="practice"] #stage { aspect-ratio: 2.7 / 1; }
+
+.gesture-hud {
+  align-items: center;
+  grid-template-columns: clamp(100px, 20%, 154px) 40px minmax(0, 1fr);
+  gap: clamp(7px, 1.2vw, 17px);
+  padding: 10px clamp(12px, 1.5vw, 19px);
+  color: #fbf7e6;
+  background: #293027;
+  border: 1px solid var(--ink);
+  border-top: 1px solid #78806c;
+}
+
+.gesture-hud .cam-frame {
+  justify-self: center;
+  width: 100%;
+  width: min(100%, calc(112px * (var(--camera-ratio, 4 / 3))));
+  margin: 0;
+  background: #181e18;
+  outline: 1px solid #75816c;
+}
+
+.gesture-hud .cam-guide i { top: var(--lift-line, 38%); }
+.gesture-hud .cam-guide i:nth-child(2) { top: var(--strike-line, 60%); border-top-style: solid; }
+
+.gesture-hud[data-motion="true"] .cam-frame::after,
+.gesture-hud[data-motion="true"] .meter-hand {
+  display: block;
+}
+
+.gesture-hud .cam-frame::after {
+  display: none;
+  content: "";
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  left: var(--hand-x, 50%);
+  top: var(--hand-y, 50%);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: #fff6d5;
+  border: 2px solid #f7856f;
+  box-shadow: 0 0 0 1px #20251e;
+}
+
+#gestureMeter {
+  justify-self: stretch;
+  position: relative;
+  height: 83px;
+}
+
+.meter-axis, .meter-line, .meter-hand { position: absolute; }
+.meter-axis {
+  left: 6px;
+  inset-block: 0;
+  width: 4px;
+  background: repeating-linear-gradient(to bottom, #919984 0 1px, transparent 1px 7px);
+  border-left: 1px solid #919984;
+}
+
+.meter-line {
+  left: 3px;
+  width: 16px;
+  top: var(--lift-line, 38%);
+  border-top: 1px dashed #f2d694;
+  color: #f2d694;
+}
+
+.meter-line b {
+  position: absolute;
+  left: 18px;
+  transform: translateY(-55%);
+  line-height: 1;
+  font-size: 10px;
+}
+
+.meter-line.strike-line {
+  top: var(--strike-line, 60%);
+  border-top: 2px solid #ffad8e;
+  color: #ffad8e;
+}
+
+.meter-hand {
+  display: none;
+  top: var(--hand-y, 50%);
+  left: -2px;
+  transform: translateY(-50%);
+  width: 0;
+  height: 0;
+  border-block: 4px solid transparent;
+  border-left: 8px solid #fff7d6;
+}
+
+.gesture-hud[data-calibrating="true"] .meter-line,
+.gesture-hud[data-calibrating="true"] .cam-guide i { visibility: hidden; }
+
+.hud-readouts {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+
+.hud-caption {
+  display: block;
+  color: #d1d8c4;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .06em;
+}
+
+.hud-state { display: flex; align-items: baseline; gap: 6px; margin-top: 3px; }
+.hud-state i { color: #efdfb4; font: 18px/1 var(--mono); }
+.hud-state i::before { content: "○"; }
+.gesture-hud[data-state="tracking"] .hud-state i::before { content: "◎"; }
+.gesture-hud[data-state="armed"] .hud-state i::before { content: "↑"; }
+.gesture-hud[data-state="strike"] .hud-state i::before { content: "↓"; }
+.gesture-hud[data-state="lost"] .hud-state i::before { content: "?"; }
+.gesture-hud[data-state="strike"] .hud-state i { color: #ffab8d; }
+
+#gestureLabel {
+  font-size: clamp(16px, 1.7vw, 22px);
+  font-weight: 850;
+  line-height: 1.2;
+}
+
+#gestureDetail {
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #eeeeda;
+}
+
+.hud-beat { border-left: 1px solid #67715d; padding-left: 13px; }
+#gestureBeat { display: block; font-size: 14px; line-height: 1.35; margin-top: 4px; }
+
+.practice-panel {
+  gap: 12px 18px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  border: 1px solid var(--ink);
+  border-top: 0;
+  background: #e7e8d9;
+  padding: 13px clamp(12px, 1.5vw, 19px);
+}
+
+.practice-copy { flex: 1 1 240px; }
+.practice-copy h2 { margin: 0 0 4px; font-size: 18px; }
+.practice-copy p { font-size: 13px; line-height: 1.55; }
+.practice-copy #practiceHint { margin-top: 3px; font-weight: 750; color: var(--red); }
+.practice-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.practice-actions button { min-height: 44px; padding: 7px 12px; white-space: nowrap; }
+.practice-actions .start-btn { font-size: 14px; }
+
+@media (max-width: 850px) {
+  .gesture-hud { grid-template-columns: 94px 32px minmax(0, 1fr); gap: 8px; }
+  .hud-readouts { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+  .hud-beat {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px 6px;
+    align-items: baseline;
+    border-left: 0;
+    border-top: 1px solid #67715d;
+    padding: 4px 0 0;
+  }
+  #gestureBeat { margin: 0; font-size: 12px; }
+}
+
+@media (max-width: 650px) {
+  body[data-mode="camera"][data-camera-phase="practice"] #stage { aspect-ratio: 2.25 / 1; }
+  .gesture-hud { padding: 9px; grid-template-columns: clamp(65px, 23%, 115px) 28px minmax(0, 1fr); }
+  .gesture-hud .cam-frame { width: min(100%, calc(93px * (var(--camera-ratio, 4 / 3)))); }
+  #gestureMeter { height: 67px; }
+  .meter-line { width: 13px; }
+  .meter-line b { left: 14px; }
+  .hud-state { margin-top: 2px; }
+  .practice-panel { gap: 9px; padding-block: 10px; }
+  .practice-copy h2 { font-size: 16px; }
+}
+
+@media (orientation: landscape) and (max-height: 640px) {
+  body[data-mode="camera"][data-camera-phase="battle"] #stage {
+    max-height: calc(100svh - 152px);
+  }
+
+  body[data-mode="camera"][data-camera-phase="battle"] .cue-strip {
+    top: 39px;
+    bottom: auto;
+  }
+}
+
+@media (min-width: 1000px) and (min-height: 640px) {
+  body[data-camera-phase="practice"] .gesture-hud {
+    grid-template-columns: clamp(170px, 25%, 215px) 40px minmax(0, 1fr);
+  }
+
+  body[data-camera-phase="practice"] .gesture-hud .cam-frame {
+    width: min(100%, calc(152px * (var(--camera-ratio, 4 / 3))));
+  }
+
+  body[data-camera-phase="practice"] #gestureMeter { height: 110px; }
+}

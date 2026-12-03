@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createCamera, MotionDetector } from '../motion.js';
+import { createRangeCalibration } from '../gesture-calibration.js';
 
 const width = 96;
 const height = 72;
@@ -256,6 +257,129 @@ test('brief loss before the lift line preserves a continuous raising trajectory'
   const traces = recordFrames([...points, blurredHand(0.36, true), frame(0.36),
     ...raise.slice(6).concat(slam).map(y => frame(y))]);
   assert.deepEqual(traces.filter(t => t.action).map(t => t.action), ['lift','strike']);
+});
+
+test('three comfortable short strokes calibrate displaced range; default and v1 stay unchanged', () => {
+  const positions = [0.74,0.72,0.69,0.66,0.63,0.60,0.57,0.54,0.51,0.50,0.50,0.53,0.58,0.63,0.69,0.74];
+  const calibration = createRangeCalibration();
+  let progress;
+  const raised = [];
+  const actions = [], old = [];
+  const detector = new MotionDetector(width, height, trace => {
+    progress = calibration.sample(trace);
+    raised.push(progress.raised);
+    if (trace.action) actions.push(trace.action);
+    if (trace.baseline.action) old.push(trace.baseline.action);
+  }, true);
+  let time = 0;
+  function stroke() {
+    for (const y of positions) detector.sample(frame(y), time += 40);
+  }
+  for (let i = 1; i <= 3; i++) {
+    stroke();
+    assert.equal(progress.count, i);
+    if (i < 3) assert.equal(progress.range, null);
+  }
+  assert.ok(raised.includes(true));
+  assert.ok(progress.range.lift > 0.50 && progress.range.strike < 0.75);
+  assert.deepEqual(actions, []);
+  detector.setGestureRange(progress.range);
+  stroke(); stroke(); stroke();
+  assert.deepEqual(actions, ['lift','strike','lift','strike','lift','strike']);
+  assert.deepEqual(old, []);
+  assert.equal(progress.count, 3);
+  detector.setGestureRange(null);
+  actions.length = 0;
+  stroke();
+  assert.deepEqual(actions, []);
+});
+
+test('a learned slow downswing works at its demonstrated pace with top holds excluded', () => {
+  const positions = [0.78,0.75,0.72,0.68,0.64,0.60,0.57,0.55,0.52,0.49,0.46,
+    ...Array(7).fill(0.46), ...Array.from({ length: 26 }, (_, i) => 0.46 + 0.32 * (i + 1) / 26), 0.78];
+  const calibration = createRangeCalibration();
+  let time = 0, profile;
+  const actions = [];
+  const detector = new MotionDetector(width, height, trace => {
+    profile = calibration.sample(trace);
+    if (trace.action) actions.push(trace.action);
+  });
+  const play = () => positions.forEach(y => detector.sample(frame(y), time += 40));
+  play(); play(); play();
+  const { range } = profile;
+  assert.equal(profile.count, 3);
+  assert.ok(range.dropWindowMs > 300 && range.dropWindowMs <= 850);
+  detector.setGestureRange({ lift: range.lift, strike: range.strike });
+  actions.length = 0;
+  play();
+  assert.deepEqual(actions, ['lift','cancelLift']);
+  detector.setGestureRange(range);
+  actions.length = 0;
+  play();
+  assert.deepEqual(actions, ['lift','strike']);
+
+  const fast = createRangeCalibration();
+  let result;
+  for (let i = 0; i < 3; i++) {
+    for (const y of [0.76,0.7,0.62,0.56,0.48,...Array(15).fill(0.48),0.53,0.59,0.67,0.74]) {
+      result = fast.sample({ time: time += 40, trackedY: y, tracking: 'global' });
+    }
+  }
+  assert.equal(result.range.dropWindowMs, 300);
+});
+
+test('accepted traces report the actual horizontal position in the unmirrored camera frame', () => {
+  const samples = [];
+  const detector = new MotionDetector(width, height, trace => samples.push(trace));
+  raise.forEach((y, i) => detector.sample(frame(y, { x: 0.35 }), i * 33));
+  assert.equal(Object.hasOwn(samples[0], 'trackedX'), false);
+  const tracked = samples.filter(f => f.trackedY !== null);
+  assert.ok(tracked.length > 3);
+  assert.ok(tracked.every(f => Math.abs(f.trackedX - 0.35) < 0.025));
+});
+
+test('calibration ignores small jitter, isolated outliers and old unmatched limbs of a stroke', () => {
+  const calibration = createRangeCalibration();
+  let time = 0, status;
+  const accept = y => {
+    status = calibration.sample({ time: time += 40, trackedY: y, tracking: 'global', reason: 'below_lift' });
+  };
+  for (let i = 0; i < 120; i++) accept(i % 18 === 0 ? 0.47 : 0.66 + 0.012 * Math.sin(i));
+  assert.equal(status.count, 0);
+  const up = [0.75, 0.70, 0.65, 0.60, 0.55, 0.51];
+  const down = [0.55, 0.60, 0.65, 0.70, 0.75];
+  up.forEach(accept);
+  assert.equal(status.raised, true);
+  for (let i = 0; i < 28; i++) {
+    status = calibration.sample({ time: time += 40, trackedY: null, tracking: 'none', reason: 'sparse' });
+  }
+  down.forEach(accept);
+  assert.equal(status.count, 0);
+  up.forEach(accept);
+  calibration.sample({ time: time += 33, trackedY: null, tracking: 'none', reason: 'exposure' });
+  down.forEach(accept);
+  assert.equal(status.count, 0);
+  up.concat(down).forEach(accept);
+  assert.equal(status.count, 1);
+  calibration.reset();
+  accept(0.7);
+  assert.deepEqual(status, { count: 0, range: null, raised: false });
+});
+
+test('a short missing middle can finish a calibration stroke only after departure and a confirmed landing', () => {
+  const c = createRangeCalibration();
+  let time = 0;
+  function point(y, dt = 40) {
+    return c.sample({ time: time += dt, trackedY: y, tracking: 'local' });
+  }
+  const raise = [0.75,0.69,0.62,0.55,0.48,0.40,0.32,0.28];
+  raise.forEach(y => point(y));
+  assert.equal(point(0.72, 230).count, 0);
+  assert.equal(point(0.75).count, 0);
+  raise.forEach(y => point(y));
+  point(0.31); point(0.36);
+  assert.equal(point(0.72, 230).count, 0);
+  assert.equal(point(0.75).count, 1);
 });
 
 function replaceGlobal(t, key, value) {

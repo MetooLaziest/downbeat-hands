@@ -1,17 +1,18 @@
 import { MotionRegions } from './motion-region.js';
+import { normalizeGestureRange } from './gesture-calibration.js';
 
 // All coordinates refer to the complete, uncropped video frame; y increases downwards.
 export const handLane = Object.freeze({ left: 0.25, right: 0.75, lift: 0.38, strike: 0.60 });
 
 // A motion trail must cross an intermediate position before it can arm or strike.
 // This prevents two alternating, spatially separated light patches from forming a swing.
-function travelled(path, y, time, duration, direction, required, intermediate) {
+function travelled(path, y, time, duration, direction, required, intermediate, margin) {
   let farthest = 0;
   for (const point of path) {
     if (time - point.time > duration) continue;
     const distance = direction * (point.y - y);
     if (!intermediate && distance >= required) return true;
-    if (farthest >= required && distance >= 0.025 && distance <= farthest - 0.025) return true;
+    if (farthest >= required && distance >= margin && distance <= farthest - margin) return true;
     farthest = Math.max(farthest, distance);
   }
   return false;
@@ -20,7 +21,17 @@ function travelled(path, y, time, duration, direction, required, intermediate) {
 class GestureState {
   constructor(intermediate) {
     this.intermediate = intermediate;
+    this.setRange(null);
     this.clear();
+  }
+
+  setRange(range) {
+    this.range = range ?? handLane;
+    const span = this.range.strike - this.range.lift;
+    this.riseTravel = range ? Math.min(0.17, span * 0.72) : 0.17;
+    this.dropTravel = range ? Math.min(0.16, span * 0.68) : 0.16;
+    this.dropWindowMs = range?.dropWindowMs ?? 300;
+    this.margin = range ? Math.min(0.025, this.dropTravel * 0.25) : 0.025;
   }
 
   clear() {
@@ -42,14 +53,14 @@ class GestureState {
     this.path = this.path.filter(point => time - point.time <= 900);
     let action = null, reason;
     if (this.liftedAt === null) {
-      if (y <= handLane.lift && travelled(this.path, y, time, 900, 1, 0.17, this.intermediate)) {
+      if (y <= this.range.lift && travelled(this.path, y, time, 900, 1, this.riseTravel, this.intermediate, this.margin)) {
         this.liftedAt = time;
         this.path = [];
         action = reason = 'lift';
-      } else reason = y <= handLane.lift ? 'short_rise' : 'below_lift';
-    } else if (y >= handLane.strike) {
+      } else reason = y <= this.range.lift ? 'short_rise' : 'below_lift';
+    } else if (y >= this.range.strike) {
       const last = this.path.at(-1);
-      const fast = travelled(this.path, y, time, 300, -1, 0.16, this.intermediate);
+      const fast = travelled(this.path, y, time, this.dropWindowMs, -1, this.dropTravel, this.intermediate, this.margin);
       action = last && y > last.y + 0.006 && fast ? 'strike' : 'cancelLift';
       reason = action === 'strike' ? 'strike' : 'slow_descent';
       this.clear();
@@ -90,6 +101,13 @@ export class MotionDetector {
   clearGesture() {
     this.current.clear();
     this.baseline?.clear();
+    this.anchor = null;
+    this.resetUncertainty();
+  }
+
+  setGestureRange(range) {
+    this.current.setRange(normalizeGestureRange(range));
+    this.current.clear();
     this.anchor = null;
     this.resetUncertainty();
   }
@@ -202,6 +220,7 @@ export class MotionDetector {
         luma: this.lumaTotal / pixels, trackedY: result.y, tracking: result.tracking,
         action: result.action, reason: result.reason
       };
+      if (result.y !== null) trace.trackedX = this.anchor.x;
       if (baseline) trace.baseline = baseline;
       this.onSample(trace);
     }
@@ -225,7 +244,7 @@ function cameraError(error) {
 
 /** start() resolves true when ready, false if stopped during setup, or rejects on failure. */
 export function createCamera({
-  video, onLift, onStrike, onStatus = () => {}, onMotion = () => {},
+  video, onLift = () => {}, onStrike = () => {}, onStatus = () => {}, onMotion = () => {},
   onDisconnect = () => {}, onCancelLift = () => {}, onSample, compareBaseline = false, onBaselineCancelLift = () => {}
 }) {
   let generation = 0;
@@ -233,6 +252,7 @@ export function createCamera({
   let frameId = null;
   let pending = null;
   let activeDetector = null;
+  let gestureRange = null;
 
   function stop() {
     generation++;
@@ -284,6 +304,7 @@ export function createCamera({
       const context = canvas.getContext('2d', { willReadFrequently: true });
       if (!context) throw new Error('当前浏览器无法读取摄像头画面，可切换输入方式。');
       const detector = new MotionDetector(canvas.width, canvas.height, onSample, compareBaseline);
+      if (gestureRange) detector.setGestureRange(gestureRange);
       activeDetector = detector;
       let previousTime = -1;
       let previousSample = -Infinity;
@@ -335,6 +356,10 @@ export function createCamera({
   }
 
   return {
+    setGestureRange(range) {
+      gestureRange = normalizeGestureRange(range);
+      activeDetector?.setGestureRange(gestureRange);
+    },
     resetGesture() {
       // Begin a fresh observation using the current camera frame as its baseline.
       activeDetector?.clearGesture();

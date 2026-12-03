@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#eeede4">
   <title>落拍 · 节奏守城</title>
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=3">
   <script type="module" src="./visual.js"></script>
-  <script type="module" src="./main.js?v=2"></script>
+  <script type="module" src="./main.js?v=3"></script>
 </head>
-<body data-mode="manual">
+<body data-mode="manual" data-camera-phase="idle">
   <header class="masthead">
     <div class="mast-inner">
       <a class="wordmark" href="./index.html" aria-label="落拍首页"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>落拍</strong><span class="brand-en" lang="en">DOWNBEAT<br>HANDS</span></a>
@@ -26,6 +26,37 @@
           <span class="stage-top"><span class="stage-tag"><i aria-hidden="true"></i> 城防现场</span><span class="wave-readout">敌袭 <b id="wave">—</b></span></span>
           <span class="cue-strip"><span class="signal-flag" aria-hidden="true">⌖</span><span id="cue">准备守城</span></span>
         </button>
+        <section id="gestureHUD" class="gesture-hud" aria-label="本机手势反馈" data-motion="false" data-state="wait" data-calibrating="true">
+          <div class="cam-frame">
+            <video id="camera" autoplay muted playsinline aria-label="本机摄像头镜像预览"></video>
+            <span class="cam-guide" aria-hidden="true"><i></i><i></i></span>
+          </div>
+          <div id="gestureMeter" aria-hidden="true">
+            <span class="meter-axis"></span>
+            <span class="meter-line lift-line"><b>举</b></span>
+            <span class="meter-line strike-line"><b>砸</b></span>
+            <span class="meter-hand"></span>
+          </div>
+          <div class="hud-readouts">
+            <div class="hud-action">
+              <span class="hud-caption">动作识别</span>
+              <div class="hud-state"><i aria-hidden="true"></i><strong id="gestureLabel" role="status">等待动作</strong></div>
+              <p id="gestureDetail">将一只手放在镜头中央。</p>
+            </div>
+            <div class="hud-beat"><span class="hud-caption">节拍判定</span><strong id="gestureBeat">尚未开战</strong></div>
+          </div>
+        </section>
+        <section id="practicePanel" class="practice-panel" aria-labelledby="practiceTitle">
+          <div class="practice-copy">
+            <h2 id="practiceTitle">练习你的举落动作</h2>
+            <p id="practiceInstructions">将一只手放在框内，按自己的习惯举起、落下三次。</p>
+            <p id="practiceHint" role="status">已记录 0 / 3 次</p>
+          </div>
+          <div class="practice-actions">
+            <button type="button" id="beginBattle" class="start-btn">开始守城</button>
+            <button type="button" id="retryGesture" class="stop-btn">重新练习</button>
+          </div>
+        </section>
         <section class="defense-panel" aria-label="三门城防">
           <div class="gate-vitals" id="gateVitals">
             <div data-gate="west"><span><b>西门</b><small>100%</small></span><i><em></em></i></div>
@@ -51,13 +82,12 @@
         <div class="field-group"><label for="mode">演奏方式</label><div class="select-wrap"><select id="mode"><option value="manual">键盘 / 触屏</option><option value="camera">摄像头手势</option></select></div></div>
         <div class="manual-guide"><kbd>空格</kbd><p>按住空格键或战场蓄力。怪兽抵达城门时，踩着鼓点松开。</p></div>
         <div class="cam-panel">
-          <div class="cam-frame"><video id="camera" autoplay muted playsinline aria-label="本机摄像头预览"></video><span class="cam-guide" aria-hidden="true"><i></i><i></i></span></div>
-          <p>将一只手放在中间框内。抬过上线，再向下越过下线。</p>
+          <p>先练习三次自然举落，游戏会按你的动作幅度设置界线。也可直接开始守城。</p>
           <p class="battle-rule"><a href="./diagnostic.html"><u>测试我的手势和击打时差</u> <span aria-hidden="true">↗</span></a></p>
         </div>
         <p id="cameraStatus" role="status"></p>
         <div class="timing-field"><div><label for="timing">延迟补偿</label><output id="offsetValue" for="timing">0 ms</output></div><input id="timing" title="若总是偏晚，向右调" type="range" min="-200" max="200" step="5" value="0"><div class="range-limits" aria-hidden="true"><span>−200 ms</span><span>+200 ms</span></div></div>
-        <div class="transport"><button id="start" class="start-btn" type="button"><span class="play-icon" aria-hidden="true"></span>开始演奏</button><button id="stop" class="stop-btn" type="button" disabled><span aria-hidden="true">■</span> 结束</button></div>
+        <div class="transport"><button id="start" class="start-btn" type="button"><span class="play-icon" aria-hidden="true"></span><span id="startLabel">开始演奏</span></button><button id="stop" class="stop-btn" type="button" disabled><span aria-hidden="true">■</span> 结束</button></div>
       </aside>
     </div>
   </main>
