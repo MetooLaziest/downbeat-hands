@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#eeede4">
+  <title>落拍 · 节奏守城</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./visual.js"></script>
+  <script type="module" src="./main.js"></script>
+</head>
+<body data-mode="manual">
+  <header class="masthead">
+    <div class="mast-inner">
+      <a class="wordmark" href="./index.html" aria-label="落拍首页"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>落拍</strong><span class="brand-en" lang="en">DOWNBEAT<br>HANDS</span></a>
+      <nav aria-label="主导航"><a href="./index.html" aria-current="page">游戏台</a><a href="./visual.html">视觉台</a></nav>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div class="page-heading"><h1>城门防卫战<span class="headline-dot" aria-hidden="true">.</span></h1><span class="heading-caption" lang="en">CITY DEFENSE</span></div>
+    <div class="console-layout">
+      <div class="performance">
+        <button id="stage" class="stage" type="button" data-phase="idle" aria-label="城市战场，按住蓄力，松开击退怪兽">
+          <span id="city" class="city" aria-hidden="true"></span>
+          <span class="stage-top"><span class="stage-tag"><i aria-hidden="true"></i> 城防现场</span><span class="wave-readout">敌袭 <b id="wave">—</b></span></span>
+          <span class="cue-strip"><span class="signal-flag" aria-hidden="true">⌖</span><span id="cue">准备守城</span></span>
+        </button>
+        <section class="defense-panel" aria-label="三门城防">
+          <div class="gate-vitals" id="gateVitals">
+            <div data-gate="west"><span><b>西门</b><small>100%</small></span><i><em></em></i></div>
+            <div data-gate="south"><span><b>南门</b><small>100%</small></span><i><em></em></i></div>
+            <div data-gate="east"><span><b>东门</b><small>100%</small></span><i><em></em></i></div>
+          </div>
+          <label class="progress-row"><span>守城进度</span><progress id="progress" max="1" value="0">0%</progress></label>
+        </section>
+
+        <section class="scoreboard" aria-label="本场表现">
+          <div><span>得分</span><strong id="score">0</strong></div>
+          <div><span>连击</span><strong id="combo">0</strong></div>
+          <div><span>命中率</span><strong id="accuracy">—</strong></div>
+          <div class="judgment-cell"><span>击打判定</span><strong id="judgment" role="status">待机</strong></div>
+        </section>
+        <div id="summary" class="summary" aria-live="polite"></div>
+        <p class="battle-rule">守城目标 · 乐曲结束时，至少两座城门仍有一半耐久。</p>
+      </div>
+
+      <aside class="settings" aria-labelledby="settings-title">
+        <div class="settings-heading"><h2 id="settings-title">演奏设置</h2><span class="faders" aria-hidden="true"><i></i><i></i><i></i></span></div>
+        <div class="field-group"><label for="track">曲目</label><div class="select-wrap"><select id="track"><option value="" disabled selected>载入曲目…</option></select></div><p id="trackInfo"></p></div>
+        <div class="field-group"><label for="mode">演奏方式</label><div class="select-wrap"><select id="mode"><option value="manual">键盘 / 触屏</option><option value="camera">摄像头手势</option></select></div></div>
+        <div class="manual-guide"><kbd>空格</kbd><p>按住空格键或战场蓄力。怪兽抵达城门时，踩着鼓点松开。</p></div>
+        <div class="cam-panel">
+          <div class="cam-frame"><video id="camera" autoplay muted playsinline aria-label="本机摄像头预览"></video><span class="cam-guide" aria-hidden="true"><i></i><i></i></span></div>
+          <p>将一只手放在中间框内。抬过上线，再向下越过下线。</p>
+        </div>
+        <p id="cameraStatus" role="status"></p>
+        <div class="timing-field"><div><label for="timing">延迟补偿</label><output id="offsetValue" for="timing">0 ms</output></div><input id="timing" title="若总是偏晚，向右调" type="range" min="-200" max="200" step="5" value="0"><div class="range-limits" aria-hidden="true"><span>−200 ms</span><span>+200 ms</span></div></div>
+        <div class="transport"><button id="start" class="start-btn" type="button"><span class="play-icon" aria-hidden="true"></span>开始演奏</button><button id="stop" class="stop-btn" type="button" disabled><span aria-hidden="true">■</span> 结束</button></div>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

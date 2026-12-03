@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#eeede4">
+  <title>落拍 · 视觉台</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./visual.js"></script>
+</head>
+<body>
+  <header class="masthead"><div class="mast-inner">
+    <a class="wordmark" href="./index.html" aria-label="落拍首页"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>落拍</strong><span class="brand-en" lang="en">DOWNBEAT<br>HANDS</span></a>
+    <nav aria-label="主导航"><a href="./index.html">游戏台</a><a href="./visual.html" aria-current="page">视觉台</a></nav>
+  </div></header>
+  <main class="shell">
+    <div class="page-heading"><h1>视觉台<span class="headline-dot" aria-hidden="true">.</span></h1><span class="heading-caption" lang="en">FIELD STUDIES</span></div>
+    <div class="console-layout studio-layout">
+      <div id="visualStage" class="stage studio-stage" data-phase="idle">
+        <span id="city" class="city" aria-hidden="true"></span>
+        <span class="stage-top"><span class="stage-tag"><i aria-hidden="true"></i> 城防预演</span><span class="corner-mark" aria-hidden="true">✛</span></span>
+        <span class="cue-strip"><span class="signal-flag" aria-hidden="true">⌖</span><span id="previewCue" aria-live="polite">南门 · 怪兽来袭</span></span>
+      </div>
+      <section class="settings studio-controls">
+        <div class="settings-heading"><h2>战场预演</h2><span class="faders" aria-hidden="true"><i></i><i></i><i></i></span></div>
+        <div class="field-group"><label for="previewGate">目标城门</label><div class="select-wrap"><select id="previewGate"><option value="west">西门</option><option value="south" selected>南门</option><option value="east">东门</option></select></div></div>
+        <div class="phase-picker" role="group" aria-label="选择怪兽动作">
+          <button type="button" data-preview="approach" aria-pressed="true"><span class="phase-icon" aria-hidden="true">↘</span>怪兽来袭</button>
+          <button type="button" data-preview="impact" aria-pressed="false"><span class="phase-icon" aria-hidden="true">✴</span>踩点击退</button>
+          <button type="button" data-preview="breach" aria-pressed="false"><span class="phase-icon" aria-hidden="true">ϟ</span>城门受损</button>
+        </div>
+        <a href="./index.html" class="studio-return">进入游戏台 <span aria-hidden="true">↗</span></a>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

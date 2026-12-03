@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createCamera, MotionDetector } from '../motion.js';
+
+const width = 96;
+const height = 72;
+
+// A textured room, slight sensor noise and a moving elliptical hand with a short wrist.
+function frame(position, { frameNumber = 0, x = 0.5, light = 0 } = {}) {
+  const pixels = new Uint8ClampedArray(width * height * 4);
+  for (let row = 0; row < height; row++) {
+    for (let col = 0; col < width; col++) {
+      const dx = col - x * width;
+      const dy = row - position * height;
+      const hand = dx * dx / 49 + dy * dy / 49 < 1 || (Math.abs(dx) < 3 && dy > 0 && dy < 13);
+      const level = hand ? 155 : 44 + Math.floor(row / 12) * 4 + (col % 7);
+      const noise = (col * row + frameNumber * 3) % 7 - 3;
+      const offset = (row * width + col) * 4;
+      pixels[offset] = level + light + noise + 8;
+      pixels[offset + 1] = level + light + noise;
+      pixels[offset + 2] = level + light + noise - 8;
+      pixels[offset + 3] = 255;
+    }
+  }
+  return pixels;
+}
+
+const raise = [0.76, 0.70, 0.61, 0.53, 0.44, 0.36, 0.28, 0.22];
+const slam = [0.27, 0.40, 0.55, 0.70, 0.79];
+
+function sequence() {
+  const detector = new MotionDetector(width, height);
+  const actions = [];
+  let time = 0;
+  let frameNumber = 0;
+  return {
+    actions,
+    add(points, options = {}) {
+      for (const point of points) {
+        time += options.interval ?? 33;
+        const result = detector.sample(frame(point, { ...options, frameNumber: frameNumber++ }), time);
+        if (result.action) actions.push(result.action);
+      }
+    }
+  };
+}
+
+test('detects raise, held pose, and one fast strike per cycle at different frame rates', () => {
+  for (const interval of [33, 66]) {
+    const s = sequence();
+    s.add(raise, { interval });
+    s.add(Array(20).fill(0.22), { interval });
+    s.add(slam, { interval });
+    s.add([0.74, 0.80, 0.75, 0.83], { interval });
+    s.add(raise, { interval });
+    s.add(slam, { interval });
+    assert.deepEqual(s.actions, ['lift', 'strike', 'lift', 'strike']);
+  }
+});
+
+test('rejects unarmed drops, low hand jitter and activity outside the central lane', () => {
+  const s = sequence();
+  s.add(slam);
+  s.add([0.62, 0.65, 0.58, 0.64, 0.62, 0.66]);
+  s.add(raise.concat(slam), { x: 0.09 });
+  assert.deepEqual(s.actions, []);
+});
+
+test('slow lowering spends the armed gesture without registering a slam', () => {
+  const s = sequence();
+  s.add(raise);
+  s.add(Array.from({ length: 58 }, (_, n) => 0.22 + n * 0.01), { interval: 50 });
+  s.add(slam);
+  assert.deepEqual(s.actions, ['lift', 'cancelLift']);
+});
+
+test('a brightness jump, interrupted stream or expired hold cancels the previous lift', () => {
+  const lit = sequence();
+  lit.add(raise);
+  lit.add([0.22], { light: 45 });
+  lit.add(slam, { light: 45 });
+  assert.deepEqual(lit.actions, ['lift', 'cancelLift']);
+
+  const stalled = sequence();
+  stalled.add(raise);
+  stalled.add([0.25], { interval: 600 });
+  stalled.add(slam);
+  assert.deepEqual(stalled.actions, ['lift', 'cancelLift']);
+
+  const expired = sequence();
+  expired.add(raise);
+  expired.add(Array(85).fill(0.22), { interval: 50 });
+  expired.add(slam);
+  assert.deepEqual(expired.actions, ['lift', 'cancelLift']);
+});
+
+function replaceGlobal(t, key, value) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, key);
+  Object.defineProperty(globalThis, key, { value, configurable: true });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, key, original);
+    else delete globalThis[key];
+  });
+}
+
+test('stopping during permission setup releases a subsequently granted stream', async t => {
+  let grant, stops = 0, requests = 0;
+  replaceGlobal(t, 'navigator', {
+    mediaDevices: {
+      getUserMedia() { requests++; return new Promise(resolve => { grant = resolve; }); }
+    }
+  });
+  const video = {};
+  const camera = createCamera({ video });
+  const opening = camera.start();
+  assert.equal(camera.start(), opening);
+  camera.stop();
+  grant({ getTracks: () => [{ stop() { stops++; } }] });
+  assert.equal(await opening, false);
+  assert.equal(requests, 1);
+  assert.equal(stops, 1);
+  assert.equal(video.srcObject, null);
+});
+
+test('permission denial can be retried and exposes a readable status', async t => {
+  let requests = 0;
+  replaceGlobal(t, 'navigator', {
+    mediaDevices: {
+      getUserMedia() { requests++; return Promise.reject(new DOMException('denied', 'NotAllowedError')); }
+    }
+  });
+  const statuses = [];
+  const camera = createCamera({ video: {}, onStatus: status => statuses.push(status) });
+  for (let n = 0; n < 2; n++) await assert.rejects(camera.start(), /摄像头权限/);
+  assert.equal(requests, 2);
+  assert.match(statuses.at(-1), /浏览器权限/);
+});
+
+test('camera pipeline delivers gesture callbacks, retries decoding and cleans up on failure or unplug', async t => {
+  let callback, ended, image, disconnected = 0, stopped = 0;
+  const track = {
+    stop() { stopped++; },
+    addEventListener(type, fn) { assert.equal(type, 'ended'); ended = fn; }
+  };
+  const stream = { getTracks: () => [track], getVideoTracks: () => [track] };
+  replaceGlobal(t, 'navigator', { mediaDevices: { getUserMedia: async () => stream } });
+  replaceGlobal(t, 'requestAnimationFrame', fn => { callback = fn; return 1; });
+  replaceGlobal(t, 'cancelAnimationFrame', () => { callback = null; });
+  const context = {
+    drawImage() {},
+    getImageData() {
+      if (!image) throw new Error('Missing frame');
+      return { data: image };
+    }
+  };
+  replaceGlobal(t, 'document', { createElement: () => ({ getContext: () => context }) });
+  const video = { readyState: 2, currentTime: 0, play: async () => {} };
+  const actions = [];
+  const camera = createCamera({
+    video,
+    onLift: () => actions.push('lift'),
+    onStrike: () => actions.push('strike'),
+    onCancelLift: () => actions.push('cancelLift'),
+    onDisconnect: message => { assert.match(message, /摄像头/); disconnected++; }
+  });
+  assert.equal(await camera.start(), true);
+  let time = performance.now();
+  function pump(position, light = 0) {
+    image = position === null ? null : frame(position, { light });
+    time += 33;
+    video.currentTime += 0.033;
+    callback(time);
+  }
+  raise.concat(slam, raise).forEach(point => pump(point));
+  pump(0.22, 45);
+  assert.deepEqual(actions, ['lift', 'strike', 'lift', 'cancelLift']);
+  pump(null);
+  pump(0.22, 45);
+  assert.equal(disconnected, 0);
+  for (let n = 0; n < 80 && callback; n++) pump(null);
+  assert.equal(callback, null);
+  assert.equal(stopped, 1);
+  assert.equal(disconnected, 1);
+  assert.equal(video.srcObject, null);
+  assert.equal(await camera.start(), true);
+  ended();
+  assert.equal(stopped, 2);
+  assert.equal(disconnected, 2);
+  assert.equal(callback, null);
+});
